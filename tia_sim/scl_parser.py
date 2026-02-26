@@ -203,7 +203,7 @@ class Parser:
                              version=version, comment=comment,
                              line=tok.line, col=tok.col)
 
-    def _parse_type_decl(self) -> TypeDecl:
+    def _parse_type_decl(self):
         tok = self._current()
         self._expect(TokenType.TYPE)
         name = self._expect(TokenType.QUOTED_IDENT).value
@@ -215,6 +215,37 @@ class Parser:
             self._expect(TokenType.COLON)
             version = self._advance().value
             self._skip_semicolons()
+
+        # ENUM: TYPE "Name" : (Val1, Val2, ...) := Default; END_TYPE
+        if self._match(TokenType.COLON):
+            if self._at(TokenType.LPAREN):
+                self._advance()  # consume (
+                members = []
+                while not self._at(TokenType.RPAREN):
+                    if self._at(TokenType.IDENT):
+                        members.append(self._advance().value)
+                    elif self._at(TokenType.COMMA):
+                        self._advance()
+                    else:
+                        self._advance()  # skip unknown
+                self._expect(TokenType.RPAREN)
+                default_val = ""
+                if self._match(TokenType.ASSIGN):
+                    if self._at(TokenType.IDENT):
+                        default_val = self._advance().value
+                    else:
+                        self._advance()
+                self._skip_semicolons()
+                self._expect(TokenType.END_TYPE)
+                self._skip_semicolons()
+                return EnumDecl(name=name, members=members,
+                                default_value=default_val,
+                                version=version,
+                                line=tok.line, col=tok.col)
+            else:
+                # Unknown type alias - skip to END_TYPE
+                while not self._at(TokenType.END_TYPE, TokenType.EOF):
+                    self._advance()
 
         members = []
         if self._match(TokenType.STRUCT):
@@ -337,15 +368,22 @@ class Parser:
     def _parse_type_ref_or_array(self) -> Any:
         if self._match(TokenType.ARRAY):
             self._expect(TokenType.LBRACKET)
-            lower_tok = self._advance()
-            lower = int(lower_tok.value) if lower_tok.type == TokenType.INTEGER else 0
-            self._expect(TokenType.DOTDOT)
-            upper_tok = self._advance()
-            upper = int(upper_tok.value) if upper_tok.type == TokenType.INTEGER else 0
+            dims = []
+            while True:
+                lower_tok = self._advance()
+                lower = int(lower_tok.value) if lower_tok.type == TokenType.INTEGER else 0
+                self._expect(TokenType.DOTDOT)
+                upper_tok = self._advance()
+                upper = int(upper_tok.value) if upper_tok.type == TokenType.INTEGER else 0
+                dims.append((lower, upper))
+                if not self._match(TokenType.COMMA):
+                    break
             self._expect(TokenType.RBRACKET)
             self._expect(TokenType.OF)
             elem_type = self._parse_type_ref()
-            return ArrayType(lower=lower, upper=upper, element_type=elem_type)
+            if len(dims) == 1:
+                return ArrayType(lower=dims[0][0], upper=dims[0][1], element_type=elem_type)
+            return MultiDimArrayType(dims=dims, element_type=elem_type)
         return self._parse_type_ref()
 
     def _parse_type_ref(self) -> TypeRef:
@@ -934,8 +972,11 @@ class Parser:
                     break
             elif self._at(TokenType.LBRACKET):
                 br_tok = self._advance()
-                index = self._parse_expression()
+                indices = [self._parse_expression()]
+                while self._match(TokenType.COMMA):
+                    indices.append(self._parse_expression())
                 self._expect(TokenType.RBRACKET)
+                index = indices[0] if len(indices) == 1 else indices
                 expr = ArrayAccess(array=expr, index=index,
                                    line=br_tok.line, col=br_tok.col)
             elif (self._at(TokenType.LPAREN) and

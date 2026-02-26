@@ -277,33 +277,49 @@ class Interpreter:
             if section.section_type == "Temp":
                 continue
             for v in section.members:
-                type_name = v.data_type.name if isinstance(v.data_type, TypeRef) else str(v.data_type)
-                if is_builtin_fb(type_name):
-                    data[v.name] = create_builtin_fb(type_name)
-                elif v.initial_value is not None:
-                    data[v.name] = self._eval_literal(v.initial_value)
+                if isinstance(v.data_type, ArrayType):
+                    size = v.data_type.upper - v.data_type.lower + 1
+                    elem_default = default_value(v.data_type.element_type.name) or 0
+                    data[v.name] = PlcArray(v.data_type.lower, [elem_default] * size)
+                elif isinstance(v.data_type, MultiDimArrayType):
+                    total = 1
+                    for lo, hi in v.data_type.dims:
+                        total *= (hi - lo + 1)
+                    elem_default = default_value(v.data_type.element_type.name) or 0
+                    data[v.name] = MultiDimPlcArray(v.data_type.dims, [elem_default] * total)
                 else:
-                    data[v.name] = default_value(type_name) or 0
+                    type_name = v.data_type.name if isinstance(v.data_type, TypeRef) else str(v.data_type)
+                    if is_builtin_fb(type_name):
+                        data[v.name] = create_builtin_fb(type_name)
+                    elif v.initial_value is not None:
+                        data[v.name] = self._eval_literal(v.initial_value)
+                    else:
+                        data[v.name] = default_value(type_name) or 0
         return data
 
     def _init_vars(self, sections: list[VarSection], scope: Scope):
         """Initialize all variables from var sections."""
         for section in sections:
             for v in section.members:
-                type_name = v.data_type.name if isinstance(v.data_type, TypeRef) else str(v.data_type)
-                if is_builtin_fb(type_name):
-                    if not scope.has(v.name):
-                        scope.set(v.name, create_builtin_fb(type_name))
-                elif isinstance(v.data_type, ArrayType):
-                    if not scope.has(v.name):
-                        size = v.data_type.upper - v.data_type.lower + 1
-                        elem_default = default_value(v.data_type.element_type.name) or 0
-                        scope.set(v.name, [elem_default] * size)
-                elif v.initial_value is not None:
-                    if not scope.has(v.name):
-                        scope.set(v.name, self._eval_literal(v.initial_value))
+                if scope.has(v.name):
+                    continue
+                if isinstance(v.data_type, ArrayType):
+                    size = v.data_type.upper - v.data_type.lower + 1
+                    elem_default = default_value(v.data_type.element_type.name) or 0
+                    scope.set(v.name, PlcArray(v.data_type.lower, [elem_default] * size))
+                elif isinstance(v.data_type, MultiDimArrayType):
+                    total = 1
+                    for lo, hi in v.data_type.dims:
+                        total *= (hi - lo + 1)
+                    elem_default = default_value(v.data_type.element_type.name) or 0
+                    scope.set(v.name, MultiDimPlcArray(v.data_type.dims, [elem_default] * total))
                 else:
-                    if not scope.has(v.name):
+                    type_name = v.data_type.name if isinstance(v.data_type, TypeRef) else str(v.data_type)
+                    if is_builtin_fb(type_name):
+                        scope.set(v.name, create_builtin_fb(type_name))
+                    elif v.initial_value is not None:
+                        scope.set(v.name, self._eval_literal(v.initial_value))
+                    else:
                         scope.set(v.name, default_value(type_name) or 0)
 
     def _init_temp_vars(self, sections: list[VarSection], scope: Scope,
@@ -313,12 +329,18 @@ class Interpreter:
             if only_temp and section.section_type != "Temp":
                 continue
             for v in section.members:
-                type_name = v.data_type.name if isinstance(v.data_type, TypeRef) else str(v.data_type)
                 if isinstance(v.data_type, ArrayType):
                     size = v.data_type.upper - v.data_type.lower + 1
                     elem_default = default_value(v.data_type.element_type.name) or 0
-                    scope.set(v.name, [elem_default] * size)
+                    scope.set(v.name, PlcArray(v.data_type.lower, [elem_default] * size))
+                elif isinstance(v.data_type, MultiDimArrayType):
+                    total = 1
+                    for lo, hi in v.data_type.dims:
+                        total *= (hi - lo + 1)
+                    elem_default = default_value(v.data_type.element_type.name) or 0
+                    scope.set(v.name, MultiDimPlcArray(v.data_type.dims, [elem_default] * total))
                 else:
+                    type_name = v.data_type.name if isinstance(v.data_type, TypeRef) else str(v.data_type)
                     scope.set(v.name, default_value(type_name) or 0)
 
     # ── Body Execution ───────────────────────────────────────────────────────
@@ -554,6 +576,10 @@ class Interpreter:
             val = scope.get(name)
             if val is not None:
                 return val
+            # Try enum member lookup
+            enum_val = self.runtime.resolve_enum(name)
+            if enum_val is not None:
+                return enum_val
             return 0
 
         if isinstance(expr, QualifiedRef):
@@ -578,9 +604,19 @@ class Interpreter:
 
         if isinstance(expr, ArrayAccess):
             arr = self._evaluate(expr.array, scope)
+            if isinstance(expr.index, list):
+                # Multi-dimensional access: arr[i, j, ...]
+                indices = tuple(int(self._evaluate(i, scope)) for i in expr.index)
+                if isinstance(arr, MultiDimPlcArray):
+                    try:
+                        return arr[indices]
+                    except (IndexError, ValueError):
+                        return 0
+                return 0
             idx = int(self._evaluate(expr.index, scope))
+            if isinstance(arr, PlcArray):
+                return arr[idx] if arr.in_bounds(idx) else 0
             if isinstance(arr, list):
-                # Handle array offset
                 return arr[idx] if 0 <= idx < len(arr) else 0
             return 0
 
@@ -720,9 +756,21 @@ class Interpreter:
 
         elif isinstance(target, ArrayAccess):
             arr = self._evaluate(target.array, scope)
-            idx = int(self._evaluate(target.index, scope))
-            if isinstance(arr, list) and 0 <= idx < len(arr):
-                arr[idx] = value
+            if isinstance(target.index, list):
+                # Multi-dimensional assignment: arr[i, j, ...] := value
+                indices = tuple(int(self._evaluate(i, scope)) for i in target.index)
+                if isinstance(arr, MultiDimPlcArray):
+                    try:
+                        arr[indices] = value
+                    except (IndexError, ValueError):
+                        pass
+            else:
+                idx = int(self._evaluate(target.index, scope))
+                if isinstance(arr, PlcArray):
+                    if arr.in_bounds(idx):
+                        arr[idx] = value
+                elif isinstance(arr, list) and 0 <= idx < len(arr):
+                    arr[idx] = value
 
     # ── Helpers ──────────────────────────────────────────────────────────────
 

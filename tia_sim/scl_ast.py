@@ -26,6 +26,112 @@ class ArrayType:
     element_type: TypeRef
 
 
+@dataclass
+class MultiDimArrayType:
+    """Multi-dimensional array: ARRAY[l1..u1, l2..u2] OF elem_type."""
+    dims: list  # list of (lower, upper) tuples
+    element_type: TypeRef
+
+
+@dataclass
+class EnumDecl:
+    """ENUM type declaration: TYPE "Name" : (Val1, Val2, ...) := Default; END_TYPE."""
+    name: str
+    members: list  # list of str (member names in order)
+    default_value: str = ""  # name of default member (or "")
+    version: str = ""
+    comment: str = ""
+    line: int = 0
+    col: int = 0
+
+
+class PlcArray(list):
+    """Array with declared lower-bound offset.
+
+    Subclasses list so isinstance(v, list) remains True everywhere.
+    Indexing uses the declared lower bound automatically.
+    """
+    def __init__(self, lower: int, data: list):
+        super().__init__(data)
+        self._lower = lower
+
+    def __getitem__(self, idx):
+        if isinstance(idx, tuple):
+            # Multi-dim: (i, j) → flattened index (handled by MultiDimPlcArray)
+            raise IndexError("Use MultiDimPlcArray for multi-dimensional access")
+        return super().__getitem__(idx - self._lower)
+
+    def __setitem__(self, idx, value):
+        if isinstance(idx, tuple):
+            raise IndexError("Use MultiDimPlcArray for multi-dimensional access")
+        super().__setitem__(idx - self._lower, value)
+
+    def in_bounds(self, idx: int) -> bool:
+        raw = idx - self._lower
+        return 0 <= raw < len(self)
+
+    @property
+    def lower(self) -> int:
+        return self._lower
+
+    @property
+    def upper(self) -> int:
+        return self._lower + len(self) - 1
+
+    def __repr__(self) -> str:
+        return f"PlcArray({self._lower}..{self.upper}, {list(self)})"
+
+
+class MultiDimPlcArray(list):
+    """Flattened multi-dimensional array with per-dimension lower bounds."""
+    def __init__(self, dims: list, data: list):
+        super().__init__(data)
+        self._dims = dims  # list of (lower, upper)
+        self._strides = self._compute_strides()
+
+    def _compute_strides(self):
+        strides = []
+        stride = 1
+        for lo, hi in reversed(self._dims):
+            strides.insert(0, stride)
+            stride *= (hi - lo + 1)
+        return strides
+
+    def _flat_index(self, indices):
+        if len(indices) != len(self._dims):
+            raise IndexError(f"Expected {len(self._dims)} indices, got {len(indices)}")
+        flat = 0
+        for (lo, _hi), stride, idx in zip(self._dims, self._strides, indices):
+            flat += (idx - lo) * stride
+        return flat
+
+    def __getitem__(self, idx):
+        if isinstance(idx, tuple):
+            return super().__getitem__(self._flat_index(idx))
+        return super().__getitem__(idx)
+
+    def __setitem__(self, idx, value):
+        if isinstance(idx, tuple):
+            super().__setitem__(self._flat_index(idx), value)
+        else:
+            super().__setitem__(idx, value)
+
+    def in_bounds(self, *indices) -> bool:
+        try:
+            self._flat_index(indices)
+            return True
+        except (IndexError, ValueError):
+            return False
+
+    @property
+    def dims(self):
+        return self._dims
+
+    def __repr__(self) -> str:
+        dim_str = ", ".join(f"{lo}..{hi}" for lo, hi in self._dims)
+        return f"MultiDimPlcArray([{dim_str}], {list(self)})"
+
+
 # ─── Variable Declarations ──────────────────────────────────────────────────
 
 @dataclass

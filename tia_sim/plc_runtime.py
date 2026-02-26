@@ -133,6 +133,17 @@ class PlcRuntime:
         self._io_config = None  # Invalidate I/O cache
         return count
 
+    def load_scl_source(self, source: str, name: str = "<inline>") -> int:
+        """Load and parse SCL source text directly. Returns number of blocks."""
+        self.source_texts[name] = source
+        program = parse_scl(source)
+        count = 0
+        for block in program.blocks:
+            self._register_block(block)
+            count += 1
+        self._io_config = None
+        return count
+
     def load_directory(self, directory: str) -> int:
         """Load all .scl files from a directory. Returns total blocks."""
         path = Path(directory)
@@ -150,7 +161,7 @@ class PlcRuntime:
 
     def _register_block(self, block):
         """Register a parsed block in the runtime."""
-        if isinstance(block, TypeDecl):
+        if isinstance(block, (TypeDecl, EnumDecl)):
             self.types[block.name] = block
         elif isinstance(block, DataBlockDecl):
             self.blocks[block.name] = block
@@ -183,13 +194,24 @@ class PlcRuntime:
         # DB's own var sections
         for section in db.var_sections:
             for v in section.members:
-                type_name = v.data_type.name if isinstance(v.data_type, TypeRef) else str(v.data_type)
-                if is_builtin_fb(type_name):
-                    data[v.name] = create_builtin_fb(type_name)
-                elif v.initial_value:
-                    data[v.name] = self._eval_init(v.initial_value)
+                if isinstance(v.data_type, ArrayType):
+                    size = v.data_type.upper - v.data_type.lower + 1
+                    elem_default = default_value(v.data_type.element_type.name) or 0
+                    data[v.name] = PlcArray(v.data_type.lower, [elem_default] * size)
+                elif isinstance(v.data_type, MultiDimArrayType):
+                    total = 1
+                    for lo, hi in v.data_type.dims:
+                        total *= (hi - lo + 1)
+                    elem_default = default_value(v.data_type.element_type.name) or 0
+                    data[v.name] = MultiDimPlcArray(v.data_type.dims, [elem_default] * total)
                 else:
-                    data[v.name] = default_value(type_name) or 0
+                    type_name = v.data_type.name if isinstance(v.data_type, TypeRef) else str(v.data_type)
+                    if is_builtin_fb(type_name):
+                        data[v.name] = create_builtin_fb(type_name)
+                    elif v.initial_value:
+                        data[v.name] = self._eval_init(v.initial_value)
+                    else:
+                        data[v.name] = default_value(type_name) or 0
 
         # Apply BEGIN section overrides
         if db.body:
@@ -223,6 +245,14 @@ class PlcRuntime:
     def set_db(self, name: str, data: dict):
         """Set data block contents."""
         self.data_blocks[name] = data
+
+    def resolve_enum(self, member_name: str):
+        """Resolve an enum member name to its integer value across all enums."""
+        for typ in self.types.values():
+            if isinstance(typ, EnumDecl):
+                if member_name in typ.members:
+                    return typ.members.index(member_name)
+        return None
 
     # ── Scan Cycle Control ───────────────────────────────────────────────────
 

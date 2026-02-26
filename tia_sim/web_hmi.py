@@ -551,18 +551,18 @@ function escHtml(s) { return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replac
 
 function highlightSCL(line) {
     // Comments
-    line = line.replace(/(\/\/.*)$/gm, '<span class="scl-cmt">$1</span>');
+    line = line.replace(/(\\/\\/.*)$/gm, '<span class="scl-cmt">$1</span>');
     // Strings
     line = line.replace(/('(?:[^'\\\\]|\\\\.)*')/g, '<span class="scl-str">$1</span>');
     // Addresses
-    line = line.replace(/(%[IQM][BWD]?\d+(?:\.\d+)?)/g, '<span class="scl-addr">$1</span>');
+    line = line.replace(/(%[IQM][BWD]?\\d+(?:\\.\\d+)?)/g, '<span class="scl-addr">$1</span>');
     // Numbers
-    line = line.replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="scl-num">$1</span>');
+    line = line.replace(/\\b(\\d+(?:\\.\\d+)?)\\b/g, '<span class="scl-num">$1</span>');
     // Keywords
-    const kw = /\b(FUNCTION_BLOCK|END_FUNCTION_BLOCK|FUNCTION|END_FUNCTION|ORGANIZATION_BLOCK|END_ORGANIZATION_BLOCK|DATA_BLOCK|END_DATA_BLOCK|TYPE|END_TYPE|STRUCT|END_STRUCT|VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_TEMP|VAR|END_VAR|BEGIN|IF|THEN|ELSIF|ELSE|END_IF|CASE|OF|END_CASE|FOR|TO|BY|DO|END_FOR|WHILE|END_WHILE|REPEAT|UNTIL|END_REPEAT|RETURN|EXIT|CONTINUE|AND|OR|XOR|NOT|MOD|TRUE|FALSE|REGION|END_REGION)\b/g;
+    const kw = /\\b(FUNCTION_BLOCK|END_FUNCTION_BLOCK|FUNCTION|END_FUNCTION|ORGANIZATION_BLOCK|END_ORGANIZATION_BLOCK|DATA_BLOCK|END_DATA_BLOCK|TYPE|END_TYPE|STRUCT|END_STRUCT|VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_TEMP|VAR|END_VAR|BEGIN|IF|THEN|ELSIF|ELSE|END_IF|CASE|OF|END_CASE|FOR|TO|BY|DO|END_FOR|WHILE|END_WHILE|REPEAT|UNTIL|END_REPEAT|RETURN|EXIT|CONTINUE|AND|OR|XOR|NOT|MOD|TRUE|FALSE|REGION|END_REGION)\\b/g;
     line = line.replace(kw, '<span class="scl-kw">$1</span>');
     // Types
-    const types = /\b(Bool|Byte|Int|UInt|DInt|UDInt|SInt|USInt|Word|DWord|Real|LReal|Time|String|Char|Array)\b/gi;
+    const types = /\\b(Bool|Byte|Int|UInt|DInt|UDInt|SInt|USInt|Word|DWord|Real|LReal|Time|String|Char|Array)\\b/gi;
     line = line.replace(types, '<span class="scl-type">$1</span>');
     return line;
 }
