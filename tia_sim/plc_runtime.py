@@ -20,7 +20,7 @@ import re
 
 from .scl_ast import *
 from .scl_parser import parse_scl
-from .scl_interpreter import Interpreter, SclRuntimeError
+from .scl_interpreter import Interpreter, SclRuntimeError, DebugContext
 from .plc_types import MemoryAreas, default_value
 from .plc_builtins import BuiltinFB, is_builtin_fb, create_builtin_fb
 
@@ -94,9 +94,13 @@ class PlcRuntime:
         self._stop_event = threading.Event()
         self._step_event = threading.Event()
         self._lock = threading.Lock()
+        self._debug_cond = threading.Condition(self._lock)  # for breakpoint halt
 
         # Interpreter
         self._interpreter = Interpreter(self)
+
+        # Debugger (None = disabled)
+        self._debug: DebugContext | None = None
 
         # Error tracking
         self.last_error: str = ""
@@ -113,6 +117,9 @@ class PlcRuntime:
         # I/O config cache (for Feature 3: I/O Simulation)
         self._io_config: Optional[dict] = None
 
+        # Block-to-source-file mapping (for debugger breakpoint gutter)
+        self._block_source_file: dict[str, str] = {}
+
     # ── Loading SCL ──────────────────────────────────────────────────────────
 
     def load_scl(self, filepath: str) -> int:
@@ -120,18 +127,8 @@ class PlcRuntime:
         path = Path(filepath)
         if not path.exists():
             raise FileNotFoundError(f"File not found: {filepath}")
-
         source = path.read_text(encoding="utf-8")
-        self.source_texts[path.name] = source
-        program = parse_scl(source)
-
-        count = 0
-        for block in program.blocks:
-            self._register_block(block)
-            count += 1
-
-        self._io_config = None  # Invalidate I/O cache
-        return count
+        return self.load_scl_source(source, path.name)
 
     def load_xml(self, filepath: str) -> int:
         """Import a TIA Portal XML export (GlobalDB/FB/FC) as SCL. Returns block count."""
@@ -152,6 +149,8 @@ class PlcRuntime:
         count = 0
         for block in program.blocks:
             self._register_block(block)
+            if hasattr(block, 'name'):
+                self._block_source_file[block.name] = name
             count += 1
         self._io_config = None
         return count
@@ -257,6 +256,73 @@ class PlcRuntime:
     def set_db(self, name: str, data: dict):
         """Set data block contents."""
         self.data_blocks[name] = data
+
+    def enable_debugger(self) -> DebugContext:
+        """Enable the debugger and return the DebugContext."""
+        if self._debug is None:
+            self._debug = DebugContext()
+            self._interpreter.debug = self._debug
+        return self._debug
+
+    def disable_debugger(self):
+        """Disable the debugger."""
+        self._debug = None
+        self._interpreter.debug = None
+
+    def set_breakpoint(self, block: str, line: int):
+        """Set a breakpoint at a specific block and line."""
+        ctx = self.enable_debugger()
+        ctx.set_breakpoint(block, line)
+
+    def clear_breakpoint(self, block: str, line: int):
+        """Remove a breakpoint."""
+        if self._debug:
+            self._debug.clear_breakpoint(block, line)
+
+    def clear_all_breakpoints(self):
+        """Remove all breakpoints (but keep debugger enabled)."""
+        if self._debug:
+            self._debug.clear_all()
+
+    def debug_resume(self):
+        """Resume execution after a breakpoint halt."""
+        with self._debug_cond:
+            if self._debug:
+                self._debug.halted = False
+                self._debug.step_mode = "run"
+            self._debug_cond.notify_all()
+
+    def debug_step(self):
+        """Resume for one statement, then halt again (step-over)."""
+        with self._debug_cond:
+            if self._debug:
+                self._debug.halted = False
+                self._debug.step_mode = "step_over"
+            self._debug_cond.notify_all()
+
+    def get_debug_state(self) -> dict:
+        """Return current debugger state for the HMI."""
+        if self._debug:
+            return self._debug.to_dict()
+        return {"halted": False, "step_mode": "run",
+                "call_stack": [], "breakpoints": {}}
+
+    def _debug_halt(self, block: str, line: int):
+        """Called by interpreter to halt at a breakpoint.
+
+        We already hold self._lock (via _scan_cycle's with self._lock:).
+        Condition.wait() atomically releases self._lock while blocking,
+        allowing the HMI thread to read variables.  On notify it
+        re-acquires the lock before returning.
+        """
+        if self._debug is None:
+            return
+        self._debug.halted = True
+        self._debug.update_frame_line(line)
+        # Do NOT use 'with self._debug_cond:' here — we already hold the lock.
+        # wait() releases _lock, blocks, then re-acquires _lock before returning.
+        while self._debug and self._debug.halted and not self._stop_event.is_set():
+            self._debug_cond.wait(timeout=0.5)
 
     def resolve_enum(self, member_name: str):
         """Resolve an enum member name to its integer value across all enums."""
@@ -422,11 +488,20 @@ class PlcRuntime:
         for err in self.errors[-10:]:
             if err.line > 0:
                 error_lines.append({"line": err.line, "block": err.block_name})
+        # Build block start-line map per source file (for breakpoint gutter)
+        block_ranges: dict[str, dict[str, int]] = {}
+        for block_name, src_file in self._block_source_file.items():
+            block = self.blocks.get(block_name)
+            if block:
+                bl = getattr(block, 'line', 0)
+                if bl > 0:
+                    block_ranges.setdefault(src_file, {})[block_name] = bl
         return {
             "files": self.source_texts,
             "current_line": self.current_line,
             "current_block": self.current_block,
             "error_lines": error_lines,
+            "block_ranges": block_ranges,
         }
 
     # ── Variable Access ──────────────────────────────────────────────────────

@@ -158,6 +158,21 @@ canvas { width: 100%; height: 120px; background: var(--bg2); border-radius: 3px;
 .scl-str { color: var(--green); }
 .scl-cmt { color: var(--dim); font-style: italic; }
 
+/* Debugger */
+.badge-halted { background: #ff8800; color: #000; }
+.bp-gutter { width: 14px; cursor: pointer; text-align: center; color: transparent; flex-shrink: 0; font-size: 9px; line-height: 1.5; user-select: none; }
+.bp-gutter:hover { color: rgba(239,83,80,0.5); }
+.bp-gutter.set { color: var(--red); }
+.source-line.halted { background: rgba(255,136,0,0.2); }
+.debug-bar { display: none; background: rgba(255,136,0,0.10); border-bottom: 1px solid #ff8800; padding: 4px 16px; font-size: 11px; align-items: center; gap: 12px; }
+.debug-bar.show { display: flex; }
+.dbg-loc { color: var(--orange); font-weight: 700; }
+.call-stack { font-size: 11px; }
+.call-frame { padding: 3px 6px; border-bottom: 1px solid var(--border); display: flex; gap: 8px; }
+.call-frame.current { background: rgba(79,195,247,0.08); }
+.call-frame .cf-block { color: var(--accent); }
+.call-frame .cf-line { color: var(--dim); }
+
 /* Force dialog */
 .modal-overlay { display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.7); z-index: 100; align-items: center; justify-content: center; }
 .modal-overlay.show { display: flex; }
@@ -174,12 +189,18 @@ canvas { width: 100%; height: 120px; background: var(--bg2); border-radius: 3px;
     <div class="status">
         <span id="state-badge" class="badge badge-stop">STOP</span>
         <span id="error-badge" class="badge badge-error" style="display:none"></span>
+        <span id="halted-badge" class="badge badge-halted" style="display:none">HALTED</span>
     </div>
     <div class="controls">
         <button class="btn btn-run" onclick="control('start')">&#9654; RUN</button>
         <button class="btn btn-stop" onclick="control('stop')">&#9632; STOP</button>
         <button class="btn" onclick="control('step')">&#9654;| STEP</button>
+        <button class="btn" id="btn-dbg-resume" style="display:none;border-color:#ff8800;color:#ff8800" onclick="dbgResume()">&#9654; Resume</button>
+        <button class="btn" id="btn-dbg-step" style="display:none;border-color:var(--yellow);color:var(--yellow)" onclick="dbgStep()">&#9654;| Step</button>
     </div>
+</div>
+<div class="debug-bar" id="debug-bar">
+    <span>&#9632; HALTED at <span class="dbg-loc" id="dbg-location">—</span></span>
 </div>
 
 <div class="stats-bar">
@@ -232,12 +253,25 @@ canvas { width: 100%; height: 120px; background: var(--bg2); border-radius: 3px;
         <div class="tab-bar">
             <button class="tab-btn active" onclick="switchTab('trend')">Trend</button>
             <button class="tab-btn" onclick="switchTab('source')">SCL Source</button>
+            <button class="tab-btn" onclick="switchTab('debug')">Debug</button>
         </div>
         <div id="tab-trend" class="tab-content active">
             <canvas id="trend-canvas"></canvas>
         </div>
         <div id="tab-source" class="tab-content">
             <div id="source-container" class="source-view"><pre>No source loaded</pre></div>
+        </div>
+        <div id="tab-debug" class="tab-content">
+            <div style="display:flex;gap:12px;padding:4px 0;min-height:80px">
+                <div style="flex:1;min-width:0">
+                    <div class="panel-title" style="margin-bottom:4px">Call Stack</div>
+                    <div id="call-stack" class="call-stack"><div style="color:var(--dim)">No active call</div></div>
+                </div>
+                <div style="flex:1;min-width:0">
+                    <div class="panel-title" style="margin-bottom:4px">Breakpoints</div>
+                    <div id="bp-list" style="font-size:11px;color:var(--dim)">No breakpoints set</div>
+                </div>
+            </div>
         </div>
     </div>
 </div>
@@ -264,6 +298,8 @@ let allVars = {};
 let trendVars = new Set();
 let trendData = {};
 const TREND_COLORS = ['#4fc3f7','#66bb6a','#ef5350','#ffca28','#ce93d8','#ffa726','#26c6da','#ff7043'];
+let debugState = {halted: false, step_mode: 'run', call_stack: [], breakpoints: {}};
+let sourceBlockRanges = {};
 
 socket.on('update', (data) => {
     updateStatus(data.status);
@@ -271,9 +307,8 @@ socket.on('update', (data) => {
     updateTrend(data.trends);
     if (data.io_state) renderIO(data.io_state);
     if (data.status && data.status.errors) updateErrors(data.status.errors);
-    if (data.source_line) {
-        if (sourceData) { sourceData.current_line = data.source_line; renderSource(); }
-    }
+    if (data.source_line !== undefined && sourceData) sourceData.current_line = data.source_line;
+    if (data.debug) updateDebug(data.debug);
 });
 
 function updateStatus(s) {
@@ -535,8 +570,22 @@ let sourceData = null;
 function loadSource() {
     fetch('/api/source').then(r=>r.json()).then(data => {
         sourceData = data;
+        sourceBlockRanges = data.block_ranges || {};
         renderSource();
     });
+}
+
+function getBlockForLine(fname, lineNum) {
+    const ranges = sourceBlockRanges[fname];
+    if (!ranges) return null;
+    let bestBlock = null, bestLine = -1;
+    for (const [block, startLine] of Object.entries(ranges)) {
+        if (startLine <= lineNum && startLine > bestLine) {
+            bestBlock = block;
+            bestLine = startLine;
+        }
+    }
+    return bestBlock;
 }
 
 function renderSource() {
@@ -545,6 +594,11 @@ function renderSource() {
     const files = sourceData.files;
     const fnames = Object.keys(files);
     if (fnames.length === 0) { container.innerHTML = '<pre>No source loaded</pre>'; return; }
+    const bps = debugState.breakpoints || {};
+    const haltedBlock = (debugState.halted && debugState.call_stack.length > 0)
+        ? debugState.call_stack[debugState.call_stack.length-1].block : null;
+    const haltedLine = (debugState.halted && debugState.call_stack.length > 0)
+        ? debugState.call_stack[debugState.call_stack.length-1].line : -1;
     let html = '';
     for (const fname of fnames) {
         html += `<div style="color:var(--accent);font-weight:700;padding:4px 4px 2px">${fname}</div>`;
@@ -552,19 +606,103 @@ function renderSource() {
         html += '<pre>';
         for (let i = 0; i < lines.length; i++) {
             const ln = i + 1;
-            const isActive = (ln === sourceData.current_line);
+            const blockForLine = getBlockForLine(fname, ln);
+            const isBp = blockForLine && (bps[blockForLine] || []).includes(ln);
+            const isHalted = blockForLine && blockForLine === haltedBlock && ln === haltedLine;
+            const isActive = !isHalted && (ln === sourceData.current_line);
             const isError = sourceData.error_lines && sourceData.error_lines.some(e => e.line === ln);
-            const cls = isActive ? 'source-line active' : (isError ? 'source-line error' : 'source-line');
-            html += `<div class="${cls}"><span class="source-linenum">${ln}</span><span class="source-code">${highlightSCL(escHtml(lines[i]))}</span></div>`;
+            let cls = 'source-line';
+            if (isHalted) cls += ' halted';
+            else if (isActive) cls += ' active';
+            else if (isError) cls += ' error';
+            const bpCls = isBp ? 'bp-gutter set' : 'bp-gutter';
+            const bpClick = blockForLine ? `onclick="toggleBp('${blockForLine}',${ln})"` : '';
+            html += `<div class="${cls}"><span class="${bpCls}" ${bpClick}>&#9679;</span><span class="source-linenum">${ln}</span><span class="source-code">${highlightSCL(escHtml(lines[i]))}</span></div>`;
         }
         html += '</pre>';
     }
     container.innerHTML = html;
-    // Auto-scroll to active line
-    if (sourceData.current_line > 0) {
-        const activeLine = container.querySelector('.source-line.active');
-        if (activeLine) activeLine.scrollIntoView({block:'center',behavior:'smooth'});
+    const scrollTarget = container.querySelector('.source-line.halted') ||
+        (sourceData.current_line > 0 ? container.querySelector('.source-line.active') : null);
+    if (scrollTarget) scrollTarget.scrollIntoView({block:'center',behavior:'smooth'});
+}
+
+// ── Debugger ──
+function updateDebug(dbg) {
+    debugState = dbg;
+    const halted = dbg.halted;
+    const hb = document.getElementById('halted-badge');
+    if (hb) hb.style.display = halted ? '' : 'none';
+    const r = document.getElementById('btn-dbg-resume');
+    const s = document.getElementById('btn-dbg-step');
+    if (r) r.style.display = halted ? '' : 'none';
+    if (s) s.style.display = halted ? '' : 'none';
+    const bar = document.getElementById('debug-bar');
+    if (bar) bar.className = halted ? 'debug-bar show' : 'debug-bar';
+    const loc = document.getElementById('dbg-location');
+    if (loc && dbg.call_stack && dbg.call_stack.length > 0) {
+        const top = dbg.call_stack[dbg.call_stack.length - 1];
+        loc.textContent = top.block + ':' + top.line;
     }
+    // Call Stack panel
+    const cs = document.getElementById('call-stack');
+    if (cs) {
+        if (!dbg.call_stack || dbg.call_stack.length === 0) {
+            cs.innerHTML = '<div style="color:var(--dim)">No active call</div>';
+        } else {
+            let html = '';
+            for (let i = dbg.call_stack.length - 1; i >= 0; i--) {
+                const f = dbg.call_stack[i];
+                const isCur = (i === dbg.call_stack.length - 1);
+                html += `<div class="call-frame${isCur ? ' current' : ''}"><span class="cf-block">${f.block}</span><span class="cf-line">line ${f.line}</span></div>`;
+            }
+            cs.innerHTML = html;
+        }
+    }
+    // Breakpoints panel
+    const bpl = document.getElementById('bp-list');
+    if (bpl) {
+        const all = [];
+        for (const [block, lines] of Object.entries(dbg.breakpoints || {})) {
+            for (const ln of lines) all.push({block, line: ln});
+        }
+        if (all.length === 0) {
+            bpl.innerHTML = '<div style="color:var(--dim)">No breakpoints set</div>';
+        } else {
+            bpl.innerHTML = all.sort((a,b) => a.block.localeCompare(b.block) || a.line-b.line).map(bp =>
+                `<div style="padding:2px 4px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:4px">` +
+                `<span style="color:var(--red)">&#9679;</span>` +
+                `<span style="color:var(--accent)">${bp.block}</span>` +
+                `<span style="color:var(--dim)">:${bp.line}</span>` +
+                `<span style="cursor:pointer;color:var(--dim);margin-left:auto" onclick="clearBp('${bp.block}',${bp.line})">&#10005;</span>` +
+                `</div>`
+            ).join('');
+        }
+    }
+    if (sourceData && document.getElementById('tab-source').classList.contains('active')) {
+        renderSource();
+    }
+}
+
+function toggleBp(block, line) {
+    const bps = debugState.breakpoints[block] || [];
+    if (bps.includes(line)) {
+        clearBp(block, line);
+    } else {
+        fetch('/api/debug/breakpoint', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({block, line})});
+    }
+}
+
+function clearBp(block, line) {
+    fetch('/api/debug/breakpoint', {method:'DELETE', headers:{'Content-Type':'application/json'}, body:JSON.stringify({block, line})});
+}
+
+function dbgResume() {
+    fetch('/api/debug/resume', {method:'POST'});
+}
+
+function dbgStep() {
+    fetch('/api/debug/step', {method:'POST'});
 }
 
 function escHtml(s) { return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
@@ -817,6 +955,28 @@ def create_app(runtime) -> tuple:
         except Exception as e:
             return jsonify({"ok": False, "error": str(e)}), 400
 
+    @app.route('/api/debug/breakpoint', methods=['POST'])
+    def api_debug_set_bp():
+        data = request.get_json()
+        runtime.set_breakpoint(data.get('block', ''), int(data.get('line', 0)))
+        return jsonify({"ok": True})
+
+    @app.route('/api/debug/breakpoint', methods=['DELETE'])
+    def api_debug_clear_bp():
+        data = request.get_json()
+        runtime.clear_breakpoint(data.get('block', ''), int(data.get('line', 0)))
+        return jsonify({"ok": True})
+
+    @app.route('/api/debug/resume', methods=['POST'])
+    def api_debug_resume():
+        runtime.debug_resume()
+        return jsonify({"ok": True})
+
+    @app.route('/api/debug/step', methods=['POST'])
+    def api_debug_step():
+        runtime.debug_step()
+        return jsonify({"ok": True})
+
     @app.route('/api/import/describe', methods=['POST'])
     def api_import_describe():
         """Preview what an XML contains without loading it."""
@@ -852,6 +1012,7 @@ def create_app(runtime) -> tuple:
                     'trends': trends,
                     'io_state': runtime.get_io_state(),
                     'source_line': runtime.current_line,
+                    'debug': runtime.get_debug_state(),
                 })
             except Exception:
                 pass

@@ -151,6 +151,49 @@ class Scope:
         return name in self.variables or (self.parent and self.parent.has(name))
 
 
+class DebugContext:
+    """Debugger state shared between interpreter and runtime."""
+
+    def __init__(self):
+        self.breakpoints: dict[str, set] = {}  # block_name -> {line, ...}
+        self.call_stack: list[dict] = []        # [{"block": name, "line": n}, ...]
+        self.step_mode: str = "run"             # "run" | "step_over" | "step_into"
+        self.halted: bool = False
+        self._step_depth: int = 0              # call depth at step-over trigger
+
+    def set_breakpoint(self, block: str, line: int):
+        self.breakpoints.setdefault(block, set()).add(line)
+
+    def clear_breakpoint(self, block: str, line: int):
+        if block in self.breakpoints:
+            self.breakpoints[block].discard(line)
+
+    def clear_all(self):
+        self.breakpoints.clear()
+
+    def is_breakpoint(self, block: str, line: int) -> bool:
+        return line in self.breakpoints.get(block, set())
+
+    def push_frame(self, block: str, line: int = 0):
+        self.call_stack.append({"block": block, "line": line})
+
+    def pop_frame(self):
+        if self.call_stack:
+            self.call_stack.pop()
+
+    def update_frame_line(self, line: int):
+        if self.call_stack:
+            self.call_stack[-1]["line"] = line
+
+    def to_dict(self) -> dict:
+        return {
+            "halted": self.halted,
+            "step_mode": self.step_mode,
+            "call_stack": list(self.call_stack),
+            "breakpoints": {k: sorted(v) for k, v in self.breakpoints.items()},
+        }
+
+
 class Interpreter:
     """Executes SCL AST against a PLC runtime."""
 
@@ -160,6 +203,7 @@ class Interpreter:
             runtime: PlcRuntime instance providing blocks, DBs, memory
         """
         self.runtime = runtime
+        self.debug: DebugContext | None = None  # set by runtime when debugger active
 
     # ── Block Execution ──────────────────────────────────────────────────────
 
@@ -172,10 +216,16 @@ class Interpreter:
         scope = Scope(name=ob_name)
         self._init_temp_vars(block.var_sections, scope)
 
+        if self.debug:
+            self.debug.call_stack.clear()
+            self.debug.push_frame(ob_name, 0)
         try:
             self._execute_body(block.body, scope)
         except ReturnSignal:
             pass
+        finally:
+            if self.debug:
+                self.debug.pop_frame()
 
     def execute_fb(self, fb_name: str, instance_name: str,
                    input_params: dict, output_refs: dict = None) -> dict:
@@ -212,10 +262,15 @@ class Interpreter:
         self._init_temp_vars(block.var_sections, scope, only_temp=True)
 
         # Execute
+        if self.debug:
+            self.debug.push_frame(instance_name, 0)
         try:
             self._execute_body(block.body, scope)
         except ReturnSignal:
             pass
+        finally:
+            if self.debug:
+                self.debug.pop_frame()
 
         # Save instance data back (exclude temp vars)
         temp_names = set()
@@ -261,10 +316,15 @@ class Interpreter:
             type_name = block.return_type.name if isinstance(block.return_type, TypeRef) else str(block.return_type)
             scope.set(fc_name, default_value(type_name) or 0)
 
+        if self.debug:
+            self.debug.push_frame(fc_name, 0)
         try:
             self._execute_body(block.body, scope)
         except ReturnSignal:
             pass
+        finally:
+            if self.debug:
+                self.debug.pop_frame()
 
         return scope.get(fc_name)
 
@@ -362,6 +422,17 @@ class Interpreter:
         if line and hasattr(self.runtime, 'current_line'):
             self.runtime.current_line = line
             self.runtime.current_block = scope.name
+
+        # ── Debugger: update call-stack frame line + check breakpoint ────────
+        if self.debug and line:
+            self.debug.update_frame_line(line)
+            should_halt = (
+                self.debug.is_breakpoint(scope.name, line)
+                or self.debug.step_mode in ("step_over", "step_into")
+            )
+            if should_halt:
+                self.debug.step_mode = "run"  # single step consumed
+                self.runtime._debug_halt(scope.name, line)
 
         try:
             if isinstance(stmt, AssignStmt):
