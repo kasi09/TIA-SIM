@@ -100,6 +100,56 @@ body { font-family: 'Cascadia Code', 'Fira Code', 'Consolas', monospace; backgro
 .trend-panel { grid-column: 1 / -1; min-height: 150px; }
 canvas { width: 100%; height: 120px; background: var(--bg2); border-radius: 3px; }
 
+/* Error panel */
+.error-list { max-height: 120px; overflow-y: auto; }
+.error-item { padding: 4px 6px; border-left: 3px solid var(--red); margin-bottom: 3px; background: rgba(239,83,80,0.08); font-size: 11px; }
+.error-item .err-loc { color: var(--accent); font-weight: 600; }
+.error-item .err-msg { color: var(--text); }
+.error-item .err-cycle { color: var(--dim); font-size: 10px; float: right; }
+
+/* I/O panel */
+.io-panel { margin-bottom: 8px; }
+.io-section { margin-bottom: 6px; }
+.io-section-title { font-size: 10px; color: var(--dim); text-transform: uppercase; margin-bottom: 3px; }
+.io-row { display: flex; align-items: center; gap: 8px; padding: 2px 4px; font-size: 11px; }
+.io-addr { color: var(--yellow); width: 60px; }
+.toggle-switch { position: relative; width: 32px; height: 16px; background: var(--bg3); border-radius: 8px; cursor: pointer; border: 1px solid var(--border); flex-shrink: 0; }
+.toggle-switch.on { background: var(--green); border-color: var(--green); }
+.toggle-switch::after { content: ''; position: absolute; width: 12px; height: 12px; border-radius: 50%; background: var(--dim); top: 1px; left: 1px; transition: 0.15s; }
+.toggle-switch.on::after { left: 17px; background: #fff; }
+.led-circle { width: 12px; height: 12px; border-radius: 50%; background: var(--bg3); border: 1px solid var(--border); flex-shrink: 0; }
+.led-circle.on { background: var(--green); border-color: var(--green); box-shadow: 0 0 6px var(--green); }
+.io-slider { width: 100px; accent-color: var(--accent); }
+.io-slider-val { color: var(--accent); width: 50px; text-align: right; }
+.io-bar-track { width: 100px; height: 8px; background: var(--bg3); border-radius: 4px; overflow: hidden; }
+.io-bar-fill { height: 100%; background: var(--accent); border-radius: 4px; transition: width 0.15s; }
+.io-bar-val { color: var(--accent); width: 50px; text-align: right; font-size: 11px; }
+.collapsible-title { cursor: pointer; user-select: none; }
+.collapsible-title::before { content: '▸ '; }
+.collapsible-title.open::before { content: '▾ '; }
+
+/* Tab bar */
+.tab-bar { display: flex; gap: 0; border-bottom: 1px solid var(--border); margin-bottom: 6px; }
+.tab-btn { padding: 4px 14px; border: none; background: none; color: var(--dim); cursor: pointer; font-family: inherit; font-size: 11px; border-bottom: 2px solid transparent; }
+.tab-btn.active { color: var(--accent); border-bottom-color: var(--accent); }
+.tab-content { display: none; }
+.tab-content.active { display: block; }
+
+/* Source view */
+.source-view { background: var(--bg2); border-radius: 3px; overflow: auto; max-height: 120px; font-size: 11px; line-height: 1.5; }
+.source-view pre { margin: 0; padding: 4px; }
+.source-line { display: flex; }
+.source-linenum { color: var(--dim); width: 35px; text-align: right; padding-right: 8px; user-select: none; flex-shrink: 0; }
+.source-code { white-space: pre; }
+.source-line.active { background: rgba(79,195,247,0.15); }
+.source-line.error { background: rgba(239,83,80,0.15); }
+.scl-kw { color: #ce93d8; font-weight: 600; }
+.scl-type { color: var(--accent); }
+.scl-addr { color: var(--yellow); }
+.scl-num { color: var(--orange); }
+.scl-str { color: var(--green); }
+.scl-cmt { color: var(--dim); font-style: italic; }
+
 /* Force dialog */
 .modal-overlay { display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.7); z-index: 100; align-items: center; justify-content: center; }
 .modal-overlay.show { display: flex; }
@@ -145,15 +195,30 @@ canvas { width: 100%; height: 120px; background: var(--bg2); border-radius: 3px;
     </div>
 
     <div class="panel">
+        <div class="panel-title collapsible-title open" onclick="toggleCollapse(this,'io-content')">I/O Simulation</div>
+        <div id="io-content" class="io-panel"></div>
+
         <div class="panel-title">Blocks</div>
         <div id="block-list"></div>
+
         <div class="panel-title" style="margin-top:12px">Trend Variables</div>
         <div id="trend-list" style="font-size:11px;color:var(--dim)">Click variable names to add trends</div>
+
+        <div class="panel-title" style="margin-top:12px">Errors</div>
+        <div id="error-list" class="error-list" style="font-size:11px;color:var(--dim)">No errors</div>
     </div>
 
     <div class="panel trend-panel" style="grid-column:1/-1">
-        <div class="panel-title">Trend</div>
-        <canvas id="trend-canvas"></canvas>
+        <div class="tab-bar">
+            <button class="tab-btn active" onclick="switchTab('trend')">Trend</button>
+            <button class="tab-btn" onclick="switchTab('source')">SCL Source</button>
+        </div>
+        <div id="tab-trend" class="tab-content active">
+            <canvas id="trend-canvas"></canvas>
+        </div>
+        <div id="tab-source" class="tab-content">
+            <div id="source-container" class="source-view"><pre>No source loaded</pre></div>
+        </div>
     </div>
 </div>
 
@@ -184,6 +249,11 @@ socket.on('update', (data) => {
     updateStatus(data.status);
     updateVars(data.variables);
     updateTrend(data.trends);
+    if (data.io_state) renderIO(data.io_state);
+    if (data.status && data.status.errors) updateErrors(data.status.errors);
+    if (data.source_line) {
+        if (sourceData) { sourceData.current_line = data.source_line; renderSource(); }
+    }
 });
 
 function updateStatus(s) {
@@ -364,6 +434,156 @@ function drawTrend() {
     }
 }
 
+// ── I/O Panel ──
+let ioConfig = null;
+
+function loadIOConfig() {
+    fetch('/api/io/config').then(r=>r.json()).then(cfg => {
+        ioConfig = cfg;
+        renderIO({});
+    });
+}
+
+function renderIO(state) {
+    if (!ioConfig) return;
+    const el = document.getElementById('io-content');
+    let html = '';
+    const di = ioConfig.digital_inputs, ai = ioConfig.analog_inputs;
+    const do_ = ioConfig.digital_outputs, ao = ioConfig.analog_outputs;
+    if (di.length + ai.length + do_.length + ao.length === 0) {
+        el.innerHTML = '<div style="color:var(--dim);font-size:11px">No I/O addresses found</div>';
+        return;
+    }
+    if (di.length > 0) {
+        html += '<div class="io-section"><div class="io-section-title">Digital Inputs</div>';
+        for (const addr of di) {
+            const on = !!state[addr];
+            html += `<div class="io-row"><span class="io-addr">${addr}</span><div class="toggle-switch ${on?'on':''}" onclick="toggleIO('${addr}',${!on})"></div></div>`;
+        }
+        html += '</div>';
+    }
+    if (ai.length > 0) {
+        html += '<div class="io-section"><div class="io-section-title">Analog Inputs</div>';
+        for (const addr of ai) {
+            const v = state[addr] || 0;
+            html += `<div class="io-row"><span class="io-addr">${addr}</span><input type="range" class="io-slider" min="0" max="27648" value="${v}" oninput="setIO('${addr}',this.value)"><span class="io-slider-val">${v}</span></div>`;
+        }
+        html += '</div>';
+    }
+    if (do_.length > 0) {
+        html += '<div class="io-section"><div class="io-section-title">Digital Outputs</div>';
+        for (const addr of do_) {
+            const on = !!state[addr];
+            html += `<div class="io-row"><span class="io-addr">${addr}</span><div class="led-circle ${on?'on':''}"></div><span style="color:${on?'var(--green)':'var(--dim)'}">${on?'ON':'OFF'}</span></div>`;
+        }
+        html += '</div>';
+    }
+    if (ao.length > 0) {
+        html += '<div class="io-section"><div class="io-section-title">Analog Outputs</div>';
+        for (const addr of ao) {
+            const v = state[addr] || 0;
+            const pct = Math.min(100, Math.abs(v) / 27648 * 100);
+            html += `<div class="io-row"><span class="io-addr">${addr}</span><div class="io-bar-track"><div class="io-bar-fill" style="width:${pct}%"></div></div><span class="io-bar-val">${v}</span></div>`;
+        }
+        html += '</div>';
+    }
+    el.innerHTML = html;
+}
+
+function toggleIO(addr, val) {
+    fetch('/api/io', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({address:addr, value:val})});
+}
+function setIO(addr, val) {
+    fetch('/api/io', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({address:addr, value:parseInt(val)})});
+}
+
+// ── Error Panel ──
+function updateErrors(errors) {
+    const el = document.getElementById('error-list');
+    if (!errors || errors.length === 0) { el.innerHTML = '<div style="color:var(--dim)">No errors</div>'; return; }
+    let html = '';
+    for (const e of errors.reverse()) {
+        const loc = e.block ? `${e.block}:${e.line}` : 'runtime';
+        html += `<div class="error-item"><span class="err-cycle">Cycle ${e.cycle}</span><span class="err-loc">${loc}</span> <span class="err-msg">${e.message}</span></div>`;
+    }
+    el.innerHTML = html;
+}
+
+// ── Source View ──
+let sourceData = null;
+
+function loadSource() {
+    fetch('/api/source').then(r=>r.json()).then(data => {
+        sourceData = data;
+        renderSource();
+    });
+}
+
+function renderSource() {
+    if (!sourceData || !sourceData.files) return;
+    const container = document.getElementById('source-container');
+    const files = sourceData.files;
+    const fnames = Object.keys(files);
+    if (fnames.length === 0) { container.innerHTML = '<pre>No source loaded</pre>'; return; }
+    let html = '';
+    for (const fname of fnames) {
+        html += `<div style="color:var(--accent);font-weight:700;padding:4px 4px 2px">${fname}</div>`;
+        const lines = files[fname].split('\\n');
+        html += '<pre>';
+        for (let i = 0; i < lines.length; i++) {
+            const ln = i + 1;
+            const isActive = (ln === sourceData.current_line);
+            const isError = sourceData.error_lines && sourceData.error_lines.some(e => e.line === ln);
+            const cls = isActive ? 'source-line active' : (isError ? 'source-line error' : 'source-line');
+            html += `<div class="${cls}"><span class="source-linenum">${ln}</span><span class="source-code">${highlightSCL(escHtml(lines[i]))}</span></div>`;
+        }
+        html += '</pre>';
+    }
+    container.innerHTML = html;
+    // Auto-scroll to active line
+    if (sourceData.current_line > 0) {
+        const activeLine = container.querySelector('.source-line.active');
+        if (activeLine) activeLine.scrollIntoView({block:'center',behavior:'smooth'});
+    }
+}
+
+function escHtml(s) { return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+function highlightSCL(line) {
+    // Comments
+    line = line.replace(/(\/\/.*)$/gm, '<span class="scl-cmt">$1</span>');
+    // Strings
+    line = line.replace(/('(?:[^'\\\\]|\\\\.)*')/g, '<span class="scl-str">$1</span>');
+    // Addresses
+    line = line.replace(/(%[IQM][BWD]?\d+(?:\.\d+)?)/g, '<span class="scl-addr">$1</span>');
+    // Numbers
+    line = line.replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="scl-num">$1</span>');
+    // Keywords
+    const kw = /\b(FUNCTION_BLOCK|END_FUNCTION_BLOCK|FUNCTION|END_FUNCTION|ORGANIZATION_BLOCK|END_ORGANIZATION_BLOCK|DATA_BLOCK|END_DATA_BLOCK|TYPE|END_TYPE|STRUCT|END_STRUCT|VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|VAR_TEMP|VAR|END_VAR|BEGIN|IF|THEN|ELSIF|ELSE|END_IF|CASE|OF|END_CASE|FOR|TO|BY|DO|END_FOR|WHILE|END_WHILE|REPEAT|UNTIL|END_REPEAT|RETURN|EXIT|CONTINUE|AND|OR|XOR|NOT|MOD|TRUE|FALSE|REGION|END_REGION)\b/g;
+    line = line.replace(kw, '<span class="scl-kw">$1</span>');
+    // Types
+    const types = /\b(Bool|Byte|Int|UInt|DInt|UDInt|SInt|USInt|Word|DWord|Real|LReal|Time|String|Char|Array)\b/gi;
+    line = line.replace(types, '<span class="scl-type">$1</span>');
+    return line;
+}
+
+// ── Tabs ──
+function switchTab(tab) {
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+    document.getElementById('tab-' + tab).classList.add('active');
+    event.target.classList.add('active');
+    if (tab === 'source') loadSource();
+    if (tab === 'trend') drawTrend();
+}
+
+// ── Collapsible sections ──
+function toggleCollapse(title, contentId) {
+    title.classList.toggle('open');
+    const el = document.getElementById(contentId);
+    el.style.display = el.style.display === 'none' ? '' : 'none';
+}
+
 // Load blocks on start
 fetch('/api/blocks').then(r=>r.json()).then(blocks => {
     const el = document.getElementById('block-list');
@@ -375,6 +595,9 @@ fetch('/api/blocks').then(r=>r.json()).then(blocks => {
     }
     el.innerHTML = html;
 });
+
+// Load I/O config on start
+loadIOConfig();
 
 // Handle Enter in force dialog
 document.getElementById('force-value').addEventListener('keydown', e => { if (e.key === 'Enter') forceVar(); if (e.key === 'Escape') closeModal(); });
@@ -475,6 +698,23 @@ def create_app(runtime) -> tuple:
         except Exception as e:
             return jsonify({"ok": False, "error": str(e)}), 400
 
+    @app.route('/api/io/config')
+    def api_io_config():
+        return jsonify(runtime.get_io_config())
+
+    @app.route('/api/io', methods=['POST'])
+    def api_io():
+        data = request.get_json()
+        addr = data.get('address', '')
+        value = data.get('value')
+        if addr:
+            runtime.memory.write_address(addr, value)
+        return jsonify({"ok": True})
+
+    @app.route('/api/source')
+    def api_source():
+        return jsonify(runtime.get_source_info())
+
     # ── WebSocket Updates ────────────────────────────────────────────────
 
     def emit_updates():
@@ -489,6 +729,8 @@ def create_app(runtime) -> tuple:
                     'status': runtime.get_status(),
                     'variables': runtime.get_all_variables(),
                     'trends': trends,
+                    'io_state': runtime.get_io_state(),
+                    'source_line': runtime.current_line,
                 })
             except Exception:
                 pass

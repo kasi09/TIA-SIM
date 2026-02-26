@@ -234,6 +234,122 @@ def _dword_to_dint(v):
 def _dint_to_dword(v):
     return int(v) & 0xFFFFFFFF
 
+# ── Additional Byte/Word/DWord conversions ──
+
+@_register("BYTE_TO_INT")
+def _byte_to_int(v):
+    return int(v) & 0xFF
+
+@_register("INT_TO_BYTE")
+def _int_to_byte(v):
+    return int(v) & 0xFF
+
+@_register("BYTE_TO_WORD")
+def _byte_to_word(v):
+    return int(v) & 0xFF
+
+@_register("WORD_TO_BYTE")
+def _word_to_byte(v):
+    return int(v) & 0xFF
+
+@_register("BYTE_TO_DINT")
+def _byte_to_dint(v):
+    return int(v) & 0xFF
+
+@_register("DINT_TO_BYTE")
+def _dint_to_byte(v):
+    return int(v) & 0xFF
+
+@_register("WORD_TO_DINT")
+def _word_to_dint(v):
+    w = int(v) & 0xFFFF
+    if w >= 0x8000:
+        w -= 0x10000
+    return w
+
+@_register("DINT_TO_WORD")
+def _dint_to_word(v):
+    return int(v) & 0xFFFF
+
+@_register("UINT_TO_INT")
+def _uint_to_int(v):
+    w = int(v) & 0xFFFF
+    if w >= 0x8000:
+        w -= 0x10000
+    return w
+
+@_register("INT_TO_UINT")
+def _int_to_uint(v):
+    return int(v) & 0xFFFF
+
+@_register("UDINT_TO_DINT")
+def _udint_to_dint(v):
+    d = int(v) & 0xFFFFFFFF
+    if d >= 0x80000000:
+        d -= 0x100000000
+    return d
+
+@_register("DINT_TO_UDINT")
+def _dint_to_udint(v):
+    return int(v) & 0xFFFFFFFF
+
+# ── Bool conversions ──
+
+@_register("BOOL_TO_BYTE")
+def _bool_to_byte(v):
+    return 1 if v else 0
+
+@_register("BOOL_TO_WORD")
+def _bool_to_word(v):
+    return 1 if v else 0
+
+@_register("BOOL_TO_DINT")
+def _bool_to_dint(v):
+    return 1 if v else 0
+
+@_register("BYTE_TO_BOOL")
+def _byte_to_bool(v):
+    return bool(int(v) & 1)
+
+@_register("WORD_TO_BOOL")
+def _word_to_bool(v):
+    return bool(int(v) & 1)
+
+# ── String conversions ──
+
+@_register("INT_TO_STRING")
+def _int_to_string(v):
+    return str(int(v))
+
+@_register("DINT_TO_STRING")
+def _dint_to_string(v):
+    return str(int(v))
+
+@_register("REAL_TO_STRING")
+def _real_to_string(v):
+    return f"{float(v):.6g}"
+
+@_register("STRING_TO_INT")
+def _string_to_int(v):
+    try:
+        return int(str(v).strip())
+    except (ValueError, TypeError):
+        return 0
+
+@_register("STRING_TO_REAL")
+def _string_to_real(v):
+    try:
+        return float(str(v).strip())
+    except (ValueError, TypeError):
+        return 0.0
+
+@_register("STRING_TO_DINT")
+def _string_to_dint(v):
+    try:
+        return int(str(v).strip())
+    except (ValueError, TypeError):
+        return 0
+
 
 def convert(func_name: str, value: Any) -> Any:
     """Execute a type conversion function."""

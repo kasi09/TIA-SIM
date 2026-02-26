@@ -111,6 +111,7 @@ class Parser:
     # ── Block Declarations ───────────────────────────────────────────────────
 
     def _parse_function_block(self) -> FunctionBlockDecl:
+        tok = self._current()
         self._expect(TokenType.FUNCTION_BLOCK)
         name = self._expect(TokenType.QUOTED_IDENT).value
         self._skip_semicolons()
@@ -126,9 +127,11 @@ class Parser:
         self._skip_semicolons()
 
         return FunctionBlockDecl(name=name, var_sections=var_sections,
-                                 body=body, version=version, comment=comment)
+                                 body=body, version=version, comment=comment,
+                                 line=tok.line, col=tok.col)
 
     def _parse_function(self) -> FunctionDecl:
+        tok = self._current()
         self._expect(TokenType.FUNCTION)
         name = self._expect(TokenType.QUOTED_IDENT).value
 
@@ -149,9 +152,11 @@ class Parser:
 
         return FunctionDecl(name=name, return_type=return_type,
                             var_sections=var_sections, body=body,
-                            version=version, comment=comment)
+                            version=version, comment=comment,
+                            line=tok.line, col=tok.col)
 
     def _parse_org_block(self) -> OrgBlockDecl:
+        tok = self._current()
         self._expect(TokenType.ORGANIZATION_BLOCK)
         name = self._expect(TokenType.QUOTED_IDENT).value
         self._skip_semicolons()
@@ -167,9 +172,11 @@ class Parser:
         self._skip_semicolons()
 
         return OrgBlockDecl(name=name, var_sections=var_sections,
-                            body=body, version=version, comment=comment)
+                            body=body, version=version, comment=comment,
+                            line=tok.line, col=tok.col)
 
     def _parse_data_block(self) -> DataBlockDecl:
+        tok = self._current()
         self._expect(TokenType.DATA_BLOCK)
         name = self._expect(TokenType.QUOTED_IDENT).value
         self._skip_semicolons()
@@ -193,9 +200,11 @@ class Parser:
 
         return DataBlockDecl(name=name, fb_type=fb_type,
                              var_sections=var_sections, body=body,
-                             version=version, comment=comment)
+                             version=version, comment=comment,
+                             line=tok.line, col=tok.col)
 
     def _parse_type_decl(self) -> TypeDecl:
+        tok = self._current()
         self._expect(TokenType.TYPE)
         name = self._expect(TokenType.QUOTED_IDENT).value
         self._skip_semicolons()
@@ -221,7 +230,8 @@ class Parser:
         self._expect(TokenType.END_TYPE)
         self._skip_semicolons()
 
-        return TypeDecl(name=name, members=members, version=version)
+        return TypeDecl(name=name, members=members, version=version,
+                        line=tok.line, col=tok.col)
 
     # ── Block header (VERSION, pragmas, comments) ────────────────────────────
 
@@ -302,6 +312,8 @@ class Parser:
         if not self._at(TokenType.IDENT, TokenType.HASH):
             return None
 
+        v_tok = self._current()
+
         # Variable name
         if self._at(TokenType.HASH):
             self._advance()  # skip # in declarations (unusual but possible)
@@ -319,7 +331,8 @@ class Parser:
 
         self._match(TokenType.SEMICOLON)
 
-        return VarDecl(name=name, data_type=data_type, initial_value=initial)
+        return VarDecl(name=name, data_type=data_type, initial_value=initial,
+                       line=v_tok.line, col=v_tok.col)
 
     def _parse_type_ref_or_array(self) -> Any:
         if self._match(TokenType.ARRAY):
@@ -398,20 +411,20 @@ class Parser:
         elif tok.type == TokenType.RETURN:
             self._advance()
             self._match(TokenType.SEMICOLON)
-            return ReturnStmt()
+            return ReturnStmt(line=tok.line, col=tok.col)
         elif tok.type == TokenType.EXIT:
             self._advance()
             self._match(TokenType.SEMICOLON)
-            return ExitStmt()
+            return ExitStmt(line=tok.line, col=tok.col)
         elif tok.type == TokenType.CONTINUE:
             self._advance()
             self._match(TokenType.SEMICOLON)
-            return ContinueStmt()
+            return ContinueStmt(line=tok.line, col=tok.col)
         elif tok.type == TokenType.REGION:
             return self._parse_region()
         elif tok.type == TokenType.SEMICOLON:
             self._advance()
-            return EmptyStmt()
+            return EmptyStmt(line=tok.line, col=tok.col)
         elif tok.type in (TokenType.HASH, TokenType.IDENT, TokenType.QUOTED_IDENT, TokenType.ADDRESS):
             return self._parse_assignment_or_call()
         else:
@@ -420,6 +433,7 @@ class Parser:
             return None
 
     def _parse_if_stmt(self) -> IfStmt:
+        tok = self._current()
         self._expect(TokenType.IF)
         condition = self._parse_expression()
         self._expect(TokenType.THEN)
@@ -433,7 +447,9 @@ class Parser:
             self._skip_semicolons()
 
         elsif_list = []
-        while self._match(TokenType.ELSIF):
+        while self._at(TokenType.ELSIF):
+            ei_tok = self._current()
+            self._advance()
             cond = self._parse_expression()
             self._expect(TokenType.THEN)
             self._skip_semicolons()
@@ -443,7 +459,8 @@ class Parser:
                 if stmt:
                     body.append(stmt)
                 self._skip_semicolons()
-            elsif_list.append(ElsIfClause(condition=cond, body=body))
+            elsif_list.append(ElsIfClause(condition=cond, body=body,
+                                          line=ei_tok.line, col=ei_tok.col))
 
         else_body = []
         if self._match(TokenType.ELSE):
@@ -458,9 +475,11 @@ class Parser:
         self._match(TokenType.SEMICOLON)
 
         return IfStmt(condition=condition, then_body=then_body,
-                      elsif_list=elsif_list, else_body=else_body)
+                      elsif_list=elsif_list, else_body=else_body,
+                      line=tok.line, col=tok.col)
 
     def _parse_case_stmt(self) -> CaseStmt:
+        tok = self._current()
         self._expect(TokenType.CASE)
         expr = self._parse_expression()
         self._expect(TokenType.OF)
@@ -471,6 +490,7 @@ class Parser:
 
         while not self._at(TokenType.END_CASE, TokenType.ELSE, TokenType.EOF):
             # Parse case labels: 0:, 10, 20:, etc.
+            cb_tok = self._current()
             labels = []
             while self._at(TokenType.INTEGER, TokenType.IDENT, TokenType.HEX_LIT):
                 label_tok = self._advance()
@@ -508,7 +528,8 @@ class Parser:
                 self._skip_semicolons()
 
             if labels:
-                cases.append(CaseBranch(labels=labels, body=body))
+                cases.append(CaseBranch(labels=labels, body=body,
+                                        line=cb_tok.line, col=cb_tok.col))
 
         if self._match(TokenType.ELSE):
             self._skip_semicolons()
@@ -521,9 +542,11 @@ class Parser:
         self._expect(TokenType.END_CASE)
         self._match(TokenType.SEMICOLON)
 
-        return CaseStmt(expr=expr, cases=cases, else_body=else_body)
+        return CaseStmt(expr=expr, cases=cases, else_body=else_body,
+                        line=tok.line, col=tok.col)
 
     def _parse_for_stmt(self) -> ForStmt:
+        tok = self._current()
         self._expect(TokenType.FOR)
 
         # Loop variable
@@ -558,9 +581,11 @@ class Parser:
         self._expect(TokenType.END_FOR)
         self._match(TokenType.SEMICOLON)
 
-        return ForStmt(var=var_name, start=start, end=end, step=step, body=body)
+        return ForStmt(var=var_name, start=start, end=end, step=step, body=body,
+                       line=tok.line, col=tok.col)
 
     def _parse_while_stmt(self) -> WhileStmt:
+        tok = self._current()
         self._expect(TokenType.WHILE)
         condition = self._parse_expression()
         self._expect(TokenType.DO)
@@ -576,9 +601,11 @@ class Parser:
         self._expect(TokenType.END_WHILE)
         self._match(TokenType.SEMICOLON)
 
-        return WhileStmt(condition=condition, body=body)
+        return WhileStmt(condition=condition, body=body,
+                         line=tok.line, col=tok.col)
 
     def _parse_repeat_stmt(self) -> RepeatStmt:
+        tok = self._current()
         self._expect(TokenType.REPEAT)
         self._skip_semicolons()
 
@@ -594,7 +621,8 @@ class Parser:
         self._expect(TokenType.END_REPEAT)
         self._match(TokenType.SEMICOLON)
 
-        return RepeatStmt(body=body, condition=condition)
+        return RepeatStmt(body=body, condition=condition,
+                          line=tok.line, col=tok.col)
 
     def _parse_region(self) -> list:
         """Parse REGION ... END_REGION (just execute body)."""
@@ -628,20 +656,23 @@ class Parser:
 
     def _parse_assignment_or_call(self) -> Any:
         """Parse assignment (x := expr) or FB call (x(...))."""
+        tok = self._current()
         target = self._parse_expression()
 
         # Check for assignment
         if self._match(TokenType.ASSIGN):
             value = self._parse_expression()
             self._match(TokenType.SEMICOLON)
-            return AssignStmt(target=target, value=value)
+            return AssignStmt(target=target, value=value,
+                              line=tok.line, col=tok.col)
 
         # Check for FB call with parameters
         if self._match(TokenType.LPAREN):
             params = self._parse_call_params()
             self._expect(TokenType.RPAREN)
             self._match(TokenType.SEMICOLON)
-            return FBCallStmt(instance=target, params=params)
+            return FBCallStmt(instance=target, params=params,
+                              line=tok.line, col=tok.col)
 
         self._match(TokenType.SEMICOLON)
 
@@ -649,7 +680,8 @@ class Parser:
         if isinstance(target, (FunctionCall, FBCallStmt)):
             return target
 
-        return AssignStmt(target=target, value=Literal(value=None))
+        return AssignStmt(target=target, value=Literal(value=None),
+                          line=tok.line, col=tok.col)
 
     def _parse_call_params(self) -> list[ParamAssign]:
         """Parse named parameters: Name := expr, Name => var."""
@@ -660,6 +692,7 @@ class Parser:
                 break
 
             # Parameter name
+            p_tok = self._current()
             name = ""
             if self._at(TokenType.HASH):
                 # Skip hash in param names
@@ -682,7 +715,8 @@ class Parser:
                 break
 
             value = self._parse_expression()
-            params.append(ParamAssign(name=name, value=value, is_output=is_output))
+            params.append(ParamAssign(name=name, value=value, is_output=is_output,
+                                      line=p_tok.line, col=p_tok.col))
 
             if not self._match(TokenType.COMMA):
                 break
@@ -696,23 +730,29 @@ class Parser:
 
     def _parse_or_expr(self) -> Any:
         left = self._parse_xor_expr()
-        while self._match(TokenType.OR):
+        while self._at(TokenType.OR):
+            op_tok = self._advance()
             right = self._parse_xor_expr()
-            left = BinaryExpr(op="OR", left=left, right=right)
+            left = BinaryExpr(op="OR", left=left, right=right,
+                              line=op_tok.line, col=op_tok.col)
         return left
 
     def _parse_xor_expr(self) -> Any:
         left = self._parse_and_expr()
-        while self._match(TokenType.XOR):
+        while self._at(TokenType.XOR):
+            op_tok = self._advance()
             right = self._parse_and_expr()
-            left = BinaryExpr(op="XOR", left=left, right=right)
+            left = BinaryExpr(op="XOR", left=left, right=right,
+                              line=op_tok.line, col=op_tok.col)
         return left
 
     def _parse_and_expr(self) -> Any:
         left = self._parse_comparison()
-        while self._match(TokenType.AND):
+        while self._at(TokenType.AND):
+            op_tok = self._advance()
             right = self._parse_comparison()
-            left = BinaryExpr(op="AND", left=left, right=right)
+            left = BinaryExpr(op="AND", left=left, right=right,
+                              line=op_tok.line, col=op_tok.col)
         return left
 
     def _parse_comparison(self) -> Any:
@@ -723,42 +763,50 @@ class Parser:
             TokenType.LE: "<=", TokenType.GE: ">=",
         }
         while self._current().type in ops:
-            op = ops[self._advance().type]
+            op_tok = self._advance()
+            op = ops[op_tok.type]
             right = self._parse_addition()
-            left = BinaryExpr(op=op, left=left, right=right)
+            left = BinaryExpr(op=op, left=left, right=right,
+                              line=op_tok.line, col=op_tok.col)
         return left
 
     def _parse_addition(self) -> Any:
         left = self._parse_multiplication()
         while self._at(TokenType.PLUS, TokenType.MINUS):
-            op = "+" if self._advance().type == TokenType.PLUS else "-"
+            op_tok = self._advance()
+            op = "+" if op_tok.type == TokenType.PLUS else "-"
             right = self._parse_multiplication()
-            left = BinaryExpr(op=op, left=left, right=right)
+            left = BinaryExpr(op=op, left=left, right=right,
+                              line=op_tok.line, col=op_tok.col)
         return left
 
     def _parse_multiplication(self) -> Any:
         left = self._parse_unary()
         while self._at(TokenType.STAR, TokenType.SLASH, TokenType.MOD):
-            tok = self._advance()
-            if tok.type == TokenType.STAR:
+            op_tok = self._advance()
+            if op_tok.type == TokenType.STAR:
                 op = "*"
-            elif tok.type == TokenType.SLASH:
+            elif op_tok.type == TokenType.SLASH:
                 op = "/"
             else:
                 op = "MOD"
             right = self._parse_unary()
-            left = BinaryExpr(op=op, left=left, right=right)
+            left = BinaryExpr(op=op, left=left, right=right,
+                              line=op_tok.line, col=op_tok.col)
         return left
 
     def _parse_unary(self) -> Any:
-        if self._match(TokenType.NOT):
+        if self._at(TokenType.NOT):
+            tok = self._advance()
             operand = self._parse_unary()
-            return UnaryExpr(op="NOT", operand=operand)
+            return UnaryExpr(op="NOT", operand=operand,
+                             line=tok.line, col=tok.col)
         if self._at(TokenType.MINUS):
             # Distinguish negative number from subtraction
-            self._advance()
+            tok = self._advance()
             operand = self._parse_primary()
-            return UnaryExpr(op="-", operand=operand)
+            return UnaryExpr(op="-", operand=operand,
+                             line=tok.line, col=tok.col)
         return self._parse_primary()
 
     def _parse_primary(self) -> Any:
@@ -774,50 +822,60 @@ class Parser:
         # Literals
         if tok.type == TokenType.INTEGER:
             self._advance()
-            return Literal(value=int(tok.value), type_hint="int")
+            return Literal(value=int(tok.value), type_hint="int",
+                           line=tok.line, col=tok.col)
 
         if tok.type == TokenType.REAL:
             self._advance()
-            return Literal(value=float(tok.value), type_hint="real")
+            return Literal(value=float(tok.value), type_hint="real",
+                           line=tok.line, col=tok.col)
 
         if tok.type == TokenType.HEX_LIT:
             self._advance()
-            return Literal(value=self._parse_hex_value(tok.value), type_hint="hex")
+            return Literal(value=self._parse_hex_value(tok.value), type_hint="hex",
+                           line=tok.line, col=tok.col)
 
         if tok.type == TokenType.TIME_LIT:
             self._advance()
             from .plc_types import parse_time_literal
-            return Literal(value=parse_time_literal(tok.value), type_hint="time")
+            return Literal(value=parse_time_literal(tok.value), type_hint="time",
+                           line=tok.line, col=tok.col)
 
         if tok.type == TokenType.STRING_LIT:
             self._advance()
-            return Literal(value=tok.value, type_hint="string")
+            return Literal(value=tok.value, type_hint="string",
+                           line=tok.line, col=tok.col)
 
         if tok.type == TokenType.TRUE:
             self._advance()
-            return Literal(value=True, type_hint="bool")
+            return Literal(value=True, type_hint="bool",
+                           line=tok.line, col=tok.col)
 
         if tok.type == TokenType.FALSE:
             self._advance()
-            return Literal(value=False, type_hint="bool")
+            return Literal(value=False, type_hint="bool",
+                           line=tok.line, col=tok.col)
 
         # Hash variable: #Name
         if tok.type == TokenType.HASH:
             self._advance()
             name = tok.value  # Hash token value is the name after #
-            ref = VarRef(name=name, has_hash=True)
+            ref = VarRef(name=name, has_hash=True,
+                         line=tok.line, col=tok.col)
             return self._parse_postfix(ref)
 
         # Quoted identifier: "BlockName"
         if tok.type == TokenType.QUOTED_IDENT:
             self._advance()
-            ref = QualifiedRef(name=tok.value)
+            ref = QualifiedRef(name=tok.value,
+                               line=tok.line, col=tok.col)
             return self._parse_postfix(ref)
 
         # Address: %I0.0, %QW10
         if tok.type == TokenType.ADDRESS:
             self._advance()
-            return VarRef(name=tok.value, has_hash=False)
+            return VarRef(name=tok.value, has_hash=False,
+                          line=tok.line, col=tok.col)
 
         # Identifier (could be variable, function call, or type conversion)
         if tok.type == TokenType.IDENT:
@@ -830,56 +888,69 @@ class Parser:
                 # Check if this is a named-param call (FB call) or positional (function call)
                 if self._at(TokenType.RPAREN):
                     self._advance()
-                    return self._parse_postfix(FunctionCall(name=name, args=[]))
+                    return self._parse_postfix(FunctionCall(name=name, args=[],
+                                                            line=tok.line, col=tok.col))
 
                 # Peek ahead to see if it's named (name :=) or positional
                 if self._at(TokenType.IDENT) and self._peek(1).type in (TokenType.ASSIGN, TokenType.ARROW):
                     # Named params - this is an FB/FC call
                     params = self._parse_call_params()
                     self._expect(TokenType.RPAREN)
-                    return self._parse_postfix(FBCallStmt(instance=VarRef(name=name), params=params))
+                    return self._parse_postfix(FBCallStmt(
+                        instance=VarRef(name=name, line=tok.line, col=tok.col),
+                        params=params, line=tok.line, col=tok.col))
 
                 # Positional args (e.g. INT_TO_REAL(#x))
                 args = [self._parse_expression()]
                 while self._match(TokenType.COMMA):
                     args.append(self._parse_expression())
                 self._expect(TokenType.RPAREN)
-                return self._parse_postfix(FunctionCall(name=name, args=args))
+                return self._parse_postfix(FunctionCall(name=name, args=args,
+                                                        line=tok.line, col=tok.col))
 
-            ref = VarRef(name=name, has_hash=False)
+            ref = VarRef(name=name, has_hash=False,
+                         line=tok.line, col=tok.col)
             return self._parse_postfix(ref)
 
         # Skip unknown and return a dummy
         self._advance()
-        return Literal(value=0, type_hint="int")
+        return Literal(value=0, type_hint="int",
+                       line=tok.line, col=tok.col)
 
     def _parse_postfix(self, expr: Any) -> Any:
         """Parse postfix operators: .member, [index], (params)."""
         while True:
-            if self._match(TokenType.DOT):
+            if self._at(TokenType.DOT):
+                dot_tok = self._advance()
                 if self._at(TokenType.IDENT):
                     member = self._advance().value
-                    expr = MemberAccess(object=expr, member=member)
+                    expr = MemberAccess(object=expr, member=member,
+                                        line=dot_tok.line, col=dot_tok.col)
                 elif self._at(TokenType.HASH):
                     member = self._advance().value
-                    expr = MemberAccess(object=expr, member=member)
+                    expr = MemberAccess(object=expr, member=member,
+                                        line=dot_tok.line, col=dot_tok.col)
                 else:
                     break
-            elif self._match(TokenType.LBRACKET):
+            elif self._at(TokenType.LBRACKET):
+                br_tok = self._advance()
                 index = self._parse_expression()
                 self._expect(TokenType.RBRACKET)
-                expr = ArrayAccess(array=expr, index=index)
+                expr = ArrayAccess(array=expr, index=index,
+                                   line=br_tok.line, col=br_tok.col)
             elif (self._at(TokenType.LPAREN) and
                   isinstance(expr, (QualifiedRef, VarRef, MemberAccess))):
-                self._advance()  # consume (
+                lp_tok = self._advance()  # consume (
                 if self._at(TokenType.RPAREN):
                     self._advance()
-                    expr = FBCallStmt(instance=expr, params=[])
+                    expr = FBCallStmt(instance=expr, params=[],
+                                      line=lp_tok.line, col=lp_tok.col)
                 elif (self._at(TokenType.IDENT) and
                       self._peek(1).type in (TokenType.ASSIGN, TokenType.ARROW)):
                     params = self._parse_call_params()
                     self._expect(TokenType.RPAREN)
-                    expr = FBCallStmt(instance=expr, params=params)
+                    expr = FBCallStmt(instance=expr, params=params,
+                                      line=lp_tok.line, col=lp_tok.col)
                 else:
                     # Positional args
                     args = [self._parse_expression()]
@@ -887,7 +958,8 @@ class Parser:
                         args.append(self._parse_expression())
                     self._expect(TokenType.RPAREN)
                     name = expr.name if hasattr(expr, 'name') else str(expr)
-                    expr = FunctionCall(name=name, args=args)
+                    expr = FunctionCall(name=name, args=args,
+                                        line=lp_tok.line, col=lp_tok.col)
             else:
                 break
         return expr

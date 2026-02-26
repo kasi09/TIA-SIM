@@ -5,10 +5,112 @@ Handles variable scoping, FB/FC call semantics, built-in function blocks,
 type conversions, and all SCL control flow constructs.
 """
 
+import math
 from typing import Any, Optional
 from .scl_ast import *
 from .plc_types import default_value, parse_time_literal, convert, CONVERSIONS
 from .plc_builtins import is_builtin_fb, create_builtin_fb, BuiltinFB
+
+
+# ─── Built-in SCL Functions ──────────────────────────────────────────────────
+
+def _bf_concat(args):
+    return str(args[0]) + str(args[1]) if len(args) >= 2 else str(args[0]) if args else ""
+
+def _bf_len(args):
+    return len(str(args[0])) if args else 0
+
+def _bf_find(args):
+    if len(args) >= 2:
+        pos = str(args[0]).find(str(args[1]))
+        return pos + 1 if pos >= 0 else 0  # SCL: 1-based, 0 = not found
+    return 0
+
+def _bf_left(args):
+    return str(args[0])[:int(args[1])] if len(args) >= 2 else ""
+
+def _bf_right(args):
+    return str(args[0])[-int(args[1]):] if len(args) >= 2 else ""
+
+def _bf_mid(args):
+    if len(args) >= 3:
+        s = str(args[0])
+        pos = int(args[1]) - 1  # 1-based
+        length = int(args[2])
+        return s[pos:pos + length]
+    return ""
+
+def _bf_replace(args):
+    if len(args) >= 4:
+        s = str(args[0])
+        pos = int(args[1]) - 1
+        length = int(args[2])
+        replacement = str(args[3])
+        return s[:pos] + replacement + s[pos + length:]
+    return str(args[0]) if args else ""
+
+def _bf_delete(args):
+    if len(args) >= 3:
+        s = str(args[0])
+        pos = int(args[1]) - 1
+        length = int(args[2])
+        return s[:pos] + s[pos + length:]
+    return str(args[0]) if args else ""
+
+def _bf_insert(args):
+    if len(args) >= 3:
+        s = str(args[0])
+        pos = int(args[1]) - 1
+        ins = str(args[2])
+        return s[:pos] + ins + s[pos:]
+    return str(args[0]) if args else ""
+
+BUILTIN_FUNCTIONS = {
+    # String functions
+    "CONCAT": _bf_concat,
+    "LEN": _bf_len,
+    "FIND": _bf_find,
+    "LEFT": _bf_left,
+    "RIGHT": _bf_right,
+    "MID": _bf_mid,
+    "REPLACE": _bf_replace,
+    "DELETE": _bf_delete,
+    "INSERT": _bf_insert,
+    "CHAR_TO_INT": lambda a: ord(str(a[0])[0]) if a and str(a[0]) else 0,
+    # Math functions
+    "ABS": lambda a: abs(a[0]) if a else 0,
+    "MIN": lambda a: min(a[0], a[1]) if len(a) >= 2 else (a[0] if a else 0),
+    "MAX": lambda a: max(a[0], a[1]) if len(a) >= 2 else (a[0] if a else 0),
+    "LIMIT": lambda a: max(a[0], min(a[1], a[2])) if len(a) >= 3 else (a[0] if a else 0),
+    "SQRT": lambda a: math.sqrt(float(a[0])) if a else 0.0,
+    "SQR": lambda a: float(a[0]) ** 2 if a else 0.0,
+    "TRUNC": lambda a: int(float(a[0])) if a else 0,
+    "ROUND": lambda a: int(round(float(a[0]))) if a else 0,
+    "CEIL": lambda a: int(math.ceil(float(a[0]))) if a else 0,
+    "FLOOR": lambda a: int(math.floor(float(a[0]))) if a else 0,
+    "SIN": lambda a: math.sin(float(a[0])) if a else 0.0,
+    "COS": lambda a: math.cos(float(a[0])) if a else 0.0,
+    "TAN": lambda a: math.tan(float(a[0])) if a else 0.0,
+    "ASIN": lambda a: math.asin(float(a[0])) if a else 0.0,
+    "ACOS": lambda a: math.acos(float(a[0])) if a else 0.0,
+    "ATAN": lambda a: math.atan(float(a[0])) if a else 0.0,
+    "LN": lambda a: math.log(float(a[0])) if a else 0.0,
+    "EXP": lambda a: math.exp(float(a[0])) if a else 0.0,
+    # Misc functions
+    "MOVE": lambda a: a[0] if a else 0,
+    "SEL": lambda a: a[2] if (len(a) >= 3 and a[0]) else (a[1] if len(a) >= 2 else 0),
+    "MUX": lambda a: a[int(a[0]) + 1] if (a and 0 <= int(a[0]) < len(a) - 1) else 0,
+}
+
+
+class SclRuntimeError(Exception):
+    """Runtime error with source location information."""
+    def __init__(self, block_name: str = "", line: int = 0, col: int = 0, message: str = ""):
+        self.block_name = block_name
+        self.line = line
+        self.col = col
+        self.message = message
+        super().__init__(f"{message} [{block_name}:{line}:{col}]")
 
 
 class BreakSignal(Exception):
@@ -233,39 +335,56 @@ class Interpreter:
         if stmt is None or isinstance(stmt, EmptyStmt):
             return
 
-        if isinstance(stmt, AssignStmt):
-            value = self._evaluate(stmt.value, scope)
-            self._assign(stmt.target, value, scope)
+        # Track current execution position
+        line = getattr(stmt, 'line', 0)
+        if line and hasattr(self.runtime, 'current_line'):
+            self.runtime.current_line = line
+            self.runtime.current_block = scope.name
 
-        elif isinstance(stmt, FBCallStmt):
-            self._execute_fb_call(stmt, scope)
+        try:
+            if isinstance(stmt, AssignStmt):
+                value = self._evaluate(stmt.value, scope)
+                self._assign(stmt.target, value, scope)
 
-        elif isinstance(stmt, IfStmt):
-            self._execute_if(stmt, scope)
+            elif isinstance(stmt, FBCallStmt):
+                self._execute_fb_call(stmt, scope)
 
-        elif isinstance(stmt, CaseStmt):
-            self._execute_case(stmt, scope)
+            elif isinstance(stmt, IfStmt):
+                self._execute_if(stmt, scope)
 
-        elif isinstance(stmt, ForStmt):
-            self._execute_for(stmt, scope)
+            elif isinstance(stmt, CaseStmt):
+                self._execute_case(stmt, scope)
 
-        elif isinstance(stmt, WhileStmt):
-            self._execute_while(stmt, scope)
+            elif isinstance(stmt, ForStmt):
+                self._execute_for(stmt, scope)
 
-        elif isinstance(stmt, RepeatStmt):
-            self._execute_repeat(stmt, scope)
+            elif isinstance(stmt, WhileStmt):
+                self._execute_while(stmt, scope)
 
-        elif isinstance(stmt, ReturnStmt):
-            raise ReturnSignal()
+            elif isinstance(stmt, RepeatStmt):
+                self._execute_repeat(stmt, scope)
 
-        elif isinstance(stmt, ExitStmt):
-            raise BreakSignal()
+            elif isinstance(stmt, ReturnStmt):
+                raise ReturnSignal()
 
-        elif isinstance(stmt, ContinueStmt):
-            raise ContinueSignal()
+            elif isinstance(stmt, ExitStmt):
+                raise BreakSignal()
 
-        elif isinstance(stmt, FunctionCall):
-            self._evaluate(stmt, scope)
+            elif isinstance(stmt, ContinueStmt):
+                raise ContinueSignal()
+
+            elif isinstance(stmt, FunctionCall):
+                self._evaluate(stmt, scope)
+
+        except (BreakSignal, ContinueSignal, ReturnSignal, SclRuntimeError):
+            raise
+        except Exception as e:
+            raise SclRuntimeError(
+                block_name=scope.name,
+                line=getattr(stmt, 'line', 0),
+                col=getattr(stmt, 'col', 0),
+                message=f"{type(e).__name__}: {e}"
+            ) from e
 
     # ── Control Flow ─────────────────────────────────────────────────────────
 
@@ -542,6 +661,11 @@ class Interpreter:
                 arg = self._evaluate(expr.args[0], scope)
                 return convert(expr.name, arg)
             return 0
+
+        # Built-in functions (String, Math, Misc)
+        if name_upper in BUILTIN_FUNCTIONS:
+            args = [self._evaluate(a, scope) for a in expr.args]
+            return BUILTIN_FUNCTIONS[name_upper](args)
 
         # Try as FC call
         block = self.runtime.get_block(expr.name)

@@ -16,11 +16,23 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+import re
+
 from .scl_ast import *
 from .scl_parser import parse_scl
-from .scl_interpreter import Interpreter
+from .scl_interpreter import Interpreter, SclRuntimeError
 from .plc_types import MemoryAreas, default_value
 from .plc_builtins import BuiltinFB, is_builtin_fb, create_builtin_fb
+
+
+@dataclass
+class SclError:
+    """Structured error from SCL execution."""
+    block_name: str = ""
+    line: int = 0
+    col: int = 0
+    message: str = ""
+    cycle: int = 0
 
 
 @dataclass
@@ -89,6 +101,17 @@ class PlcRuntime:
         # Error tracking
         self.last_error: str = ""
         self.error_count: int = 0
+        self.errors: list[SclError] = []
+
+        # Source texts (for Feature 4: Source View)
+        self.source_texts: dict[str, str] = {}
+
+        # Current execution position (for Feature 4: active line highlight)
+        self.current_line: int = 0
+        self.current_block: str = ""
+
+        # I/O config cache (for Feature 3: I/O Simulation)
+        self._io_config: Optional[dict] = None
 
     # ── Loading SCL ──────────────────────────────────────────────────────────
 
@@ -99,6 +122,7 @@ class PlcRuntime:
             raise FileNotFoundError(f"File not found: {filepath}")
 
         source = path.read_text(encoding="utf-8")
+        self.source_texts[path.name] = source
         program = parse_scl(source)
 
         count = 0
@@ -106,6 +130,7 @@ class PlcRuntime:
             self._register_block(block)
             count += 1
 
+        self._io_config = None  # Invalidate I/O cache
         return count
 
     def load_directory(self, directory: str) -> int:
@@ -254,9 +279,10 @@ class PlcRuntime:
                 # Record trends
                 self._record_trends()
 
+            except SclRuntimeError as e:
+                self.add_error(e.block_name, e.line, e.col, e.message)
             except Exception as e:
-                self.last_error = str(e)
-                self.error_count += 1
+                self.add_error("", 0, 0, str(e))
 
         elapsed_ms = (time.perf_counter() - cycle_start) * 1000
         self.dt_ms = max(elapsed_ms, self.cycle_time_ms)
@@ -284,6 +310,82 @@ class PlcRuntime:
                 self.trend_data[var_path].append(float(val) if val is not None else 0)
             except (TypeError, ValueError):
                 self.trend_data[var_path].append(0)
+
+    # ── Error Tracking ────────────────────────────────────────────────────────
+
+    def add_error(self, block_name: str, line: int, col: int, message: str):
+        """Add a structured error."""
+        self.last_error = f"{message} [{block_name}:{line}:{col}]" if block_name else message
+        self.error_count += 1
+        self.errors.append(SclError(
+            block_name=block_name, line=line, col=col,
+            message=message, cycle=self.stats.cycle_count
+        ))
+        # Keep last 50 errors
+        if len(self.errors) > 50:
+            self.errors = self.errors[-50:]
+
+    # ── I/O Configuration (Feature 3) ────────────────────────────────────────
+
+    def get_io_config(self) -> dict:
+        """Scan AST for %I/%Q addresses and return I/O configuration."""
+        if self._io_config is not None:
+            return self._io_config
+
+        digital_inputs = set()
+        analog_inputs = set()
+        digital_outputs = set()
+        analog_outputs = set()
+
+        # Scan all source texts for addresses
+        addr_pattern = re.compile(r'%([IQ])([BWD]?)(\d+(?:\.\d+)?)')
+        for source in self.source_texts.values():
+            for m in addr_pattern.finditer(source):
+                area = m.group(1)
+                size = m.group(2)
+                addr = f"%{area}{size}{m.group(3)}"
+                if area == "I":
+                    if size in ("W", "D"):
+                        analog_inputs.add(addr)
+                    else:
+                        digital_inputs.add(addr)
+                else:  # Q
+                    if size in ("W", "D"):
+                        analog_outputs.add(addr)
+                    else:
+                        digital_outputs.add(addr)
+
+        self._io_config = {
+            "digital_inputs": sorted(digital_inputs),
+            "analog_inputs": sorted(analog_inputs),
+            "digital_outputs": sorted(digital_outputs),
+            "analog_outputs": sorted(analog_outputs),
+        }
+        return self._io_config
+
+    def get_io_state(self) -> dict:
+        """Get current values of all I/O addresses."""
+        config = self.get_io_config()
+        state = {}
+        for addr_list in config.values():
+            for addr in addr_list:
+                state[addr] = self.memory.read_address(addr)
+        return state
+
+    # ── Source Info (Feature 4) ──────────────────────────────────────────────
+
+    def get_source_info(self) -> dict:
+        """Get source texts and current execution position."""
+        error_lines = []
+        for err in self.errors[-10:]:
+            if err.line > 0:
+                error_lines.append({"line": err.line, "block": err.block_name})
+        return {
+            "files": self.source_texts,
+            "current_line": self.current_line,
+            "current_block": self.current_block,
+            "error_lines": error_lines,
+        }
 
     # ── Variable Access ──────────────────────────────────────────────────────
 
@@ -421,4 +523,9 @@ class PlcRuntime:
             "forces_active": len(self.force_table),
             "last_error": self.last_error,
             "error_count": self.error_count,
+            "errors": [
+                {"block": e.block_name, "line": e.line, "col": e.col,
+                 "message": e.message, "cycle": e.cycle}
+                for e in self.errors[-10:]
+            ],
         }
