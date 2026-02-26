@@ -133,6 +133,18 @@ class PlcRuntime:
         self._io_config = None  # Invalidate I/O cache
         return count
 
+    def load_xml(self, filepath: str) -> int:
+        """Import a TIA Portal XML export (GlobalDB/FB/FC) as SCL. Returns block count."""
+        from .tia_xml_import import xml_to_scl
+        source = xml_to_scl(filepath)
+        return self.load_scl_source(source, Path(filepath).name)
+
+    def load_csv_tags(self, filepath: str, delimiter: str = ";") -> int:
+        """Import a TIA Portal CSV tag table as DATA_BLOCKs. Returns block count."""
+        from .tia_xml_import import csv_to_scl
+        source = csv_to_scl(filepath, delimiter)
+        return self.load_scl_source(source, Path(filepath).name)
+
     def load_scl_source(self, source: str, name: str = "<inline>") -> int:
         """Load and parse SCL source text directly. Returns number of blocks."""
         self.source_texts[name] = source

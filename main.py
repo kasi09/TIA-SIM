@@ -30,6 +30,14 @@ Examples:
         "--dir", "-d", help="Load all .scl files from directory"
     )
     parser.add_argument(
+        "--xml", action="append", metavar="FILE",
+        help="Import TIA Portal XML export (GlobalDB/FB/FC), can repeat"
+    )
+    parser.add_argument(
+        "--tags", metavar="FILE",
+        help="Import TIA Portal CSV tag table as DATA_BLOCKs"
+    )
+    parser.add_argument(
         "--port", "-p", type=int, default=5000, help="Web HMI port (default: 5000)"
     )
     parser.add_argument(
@@ -48,7 +56,8 @@ Examples:
 
     args = parser.parse_args()
 
-    if not args.files and not args.dir:
+    has_input = args.files or args.dir or args.xml or args.tags
+    if not has_input:
         parser.print_help()
         sys.exit(1)
 
@@ -67,6 +76,34 @@ Examples:
             sys.exit(1)
         n = runtime.load_scl(filepath)
         loaded += n
+
+    # Load TIA Portal XML exports
+    for xml_path in (args.xml or []):
+        xml_path = os.path.abspath(xml_path)
+        if not os.path.isfile(xml_path):
+            print(f"Error: XML file not found: {xml_path}")
+            sys.exit(1)
+        try:
+            n = runtime.load_xml(xml_path)
+            loaded += n
+            print(f"  XML import: {xml_path} → {n} blocks")
+        except Exception as e:
+            print(f"Error loading XML {xml_path}: {e}")
+            sys.exit(1)
+
+    # Load TIA Portal CSV tag table
+    if args.tags:
+        tags_path = os.path.abspath(args.tags)
+        if not os.path.isfile(tags_path):
+            print(f"Error: CSV file not found: {tags_path}")
+            sys.exit(1)
+        try:
+            n = runtime.load_csv_tags(tags_path)
+            loaded += n
+            print(f"  CSV import: {tags_path} → {n} blocks")
+        except Exception as e:
+            print(f"Error loading CSV {tags_path}: {e}")
+            sys.exit(1)
 
     if loaded == 0:
         print("Error: No blocks loaded.")

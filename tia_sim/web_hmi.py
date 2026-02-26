@@ -100,6 +100,14 @@ body { font-family: 'Cascadia Code', 'Fira Code', 'Consolas', monospace; backgro
 .trend-panel { grid-column: 1 / -1; min-height: 150px; }
 canvas { width: 100%; height: 120px; background: var(--bg2); border-radius: 3px; }
 
+/* Import drop zone */
+.import-drop {
+    display: block; border: 2px dashed var(--border); border-radius: 6px;
+    padding: 10px; text-align: center; font-size: 11px; color: var(--dim);
+    cursor: pointer; transition: border-color 0.2s;
+}
+.import-drop:hover, .import-drop.drag-over { border-color: var(--accent); color: var(--accent); }
+
 /* Error panel */
 .error-list { max-height: 120px; overflow-y: auto; }
 .error-item { padding: 4px 6px; border-left: 3px solid var(--red); margin-bottom: 3px; background: rgba(239,83,80,0.08); font-size: 11px; }
@@ -203,6 +211,18 @@ canvas { width: 100%; height: 120px; background: var(--bg2); border-radius: 3px;
 
         <div class="panel-title" style="margin-top:12px">Trend Variables</div>
         <div id="trend-list" style="font-size:11px;color:var(--dim)">Click variable names to add trends</div>
+
+        <div class="panel-title collapsible-title" onclick="toggleCollapse(this,'import-content')" style="margin-top:12px">TIA Import</div>
+        <div id="import-content" style="display:none">
+            <div style="padding:6px 0;font-size:11px;color:var(--dim)">
+                XML (GlobalDB/FB) or CSV tag table
+            </div>
+            <label class="import-drop" id="import-drop" for="import-file">
+                Drop .xml / .csv here or click
+                <input type="file" id="import-file" accept=".xml,.csv" style="display:none" onchange="importFile(this)">
+            </label>
+            <div id="import-status" style="font-size:11px;margin-top:4px;color:var(--dim)"></div>
+        </div>
 
         <div class="panel-title" style="margin-top:12px">Errors</div>
         <div id="error-list" class="error-list" style="font-size:11px;color:var(--dim)">No errors</div>
@@ -584,6 +604,51 @@ function toggleCollapse(title, contentId) {
     el.style.display = el.style.display === 'none' ? '' : 'none';
 }
 
+// ── TIA Import ──
+function importFile(input) {
+    const file = input.files[0];
+    if (!file) return;
+    const status = document.getElementById('import-status');
+    status.textContent = 'Importing ' + file.name + '...';
+    status.style.color = 'var(--accent)';
+    const fd = new FormData();
+    fd.append('file', file);
+    fetch('/api/import/xml', { method: 'POST', body: fd })
+        .then(r => r.json())
+        .then(data => {
+            if (data.ok) {
+                const names = (data.block_info || []).map(b => b.name).join(', ');
+                status.textContent = 'OK: ' + data.blocks + ' block(s) — ' + names;
+                status.style.color = 'var(--green)';
+            } else {
+                status.textContent = 'Error: ' + data.error;
+                status.style.color = 'var(--red)';
+            }
+            input.value = '';  // reset for re-upload
+        })
+        .catch(e => {
+            status.textContent = 'Network error: ' + e;
+            status.style.color = 'var(--red)';
+            input.value = '';
+        });
+}
+
+// Drag & drop support for import zone
+document.addEventListener('DOMContentLoaded', () => {
+    const drop = document.getElementById('import-drop');
+    if (!drop) return;
+    drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('drag-over'); });
+    drop.addEventListener('dragleave', () => drop.classList.remove('drag-over'));
+    drop.addEventListener('drop', e => {
+        e.preventDefault();
+        drop.classList.remove('drag-over');
+        const file = e.dataTransfer.files[0];
+        if (!file) return;
+        const fakeInput = { files: [file] };
+        importFile(fakeInput);
+    });
+});
+
 // Load blocks on start
 fetch('/api/blocks').then(r=>r.json()).then(blocks => {
     const el = document.getElementById('block-list');
@@ -714,6 +779,62 @@ def create_app(runtime) -> tuple:
     @app.route('/api/source')
     def api_source():
         return jsonify(runtime.get_source_info())
+
+    @app.route('/api/import/xml', methods=['POST'])
+    def api_import_xml():
+        """Import TIA Portal XML upload (multipart) or file path (JSON)."""
+        import tempfile, os
+        # Multipart file upload
+        if 'file' in request.files:
+            f = request.files['file']
+            suffix = ".xml" if f.filename.lower().endswith(".xml") else ".csv"
+            with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+                f.save(tmp.name)
+                tmp_path = tmp.name
+            try:
+                if suffix == ".xml":
+                    n = runtime.load_xml(tmp_path)
+                else:
+                    n = runtime.load_csv_tags(tmp_path)
+                return jsonify({"ok": True, "blocks": n,
+                                "block_info": runtime.get_block_info()})
+            except Exception as e:
+                return jsonify({"ok": False, "error": str(e)}), 400
+            finally:
+                os.unlink(tmp_path)
+        # JSON body with file path
+        data = request.get_json(silent=True) or {}
+        path = data.get("path", "")
+        if not path:
+            return jsonify({"ok": False, "error": "No file or path provided"}), 400
+        try:
+            if path.lower().endswith(".csv"):
+                n = runtime.load_csv_tags(path)
+            else:
+                n = runtime.load_xml(path)
+            return jsonify({"ok": True, "blocks": n,
+                            "block_info": runtime.get_block_info()})
+        except Exception as e:
+            return jsonify({"ok": False, "error": str(e)}), 400
+
+    @app.route('/api/import/describe', methods=['POST'])
+    def api_import_describe():
+        """Preview what an XML contains without loading it."""
+        import tempfile, os
+        if 'file' in request.files:
+            f = request.files['file']
+            with tempfile.NamedTemporaryFile(delete=False, suffix=".xml") as tmp:
+                f.save(tmp.name)
+                tmp_path = tmp.name
+            try:
+                from .tia_xml_import import describe_xml
+                info = describe_xml(tmp_path)
+                return jsonify({"ok": True, "blocks": info})
+            except Exception as e:
+                return jsonify({"ok": False, "error": str(e)}), 400
+            finally:
+                os.unlink(tmp_path)
+        return jsonify({"ok": False, "error": "No file provided"}), 400
 
     # ── WebSocket Updates ────────────────────────────────────────────────
 
