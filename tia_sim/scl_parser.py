@@ -301,6 +301,7 @@ class Parser:
             TokenType.VAR_IN_OUT: "InOut",
             TokenType.VAR_TEMP: "Temp",
             TokenType.VAR_GLOBAL: "Global",
+            TokenType.VAR_RETAIN: "Static",
         }
 
         tok = self._current()
@@ -391,6 +392,11 @@ class Parser:
             name = self._advance().value
             return TypeRef(name=name, is_quoted=True)
         tok = self._advance()
+        # Handle STRING[n] - consume optional length specification (ignore length)
+        if tok.value.upper() == 'STRING' and self._at(TokenType.LBRACKET):
+            self._advance()  # [
+            self._advance()  # n (length value)
+            self._match(TokenType.RBRACKET)  # ]
         return TypeRef(name=tok.value)
 
     # ── Body (statements) ────────────────────────────────────────────────────
@@ -527,13 +533,19 @@ class Parser:
         else_body = []
 
         while not self._at(TokenType.END_CASE, TokenType.ELSE, TokenType.EOF):
-            # Parse case labels: 0:, 10, 20:, etc.
+            # Parse case labels: 0:, 10, 20:, -1:, etc.
             cb_tok = self._current()
             labels = []
-            while self._at(TokenType.INTEGER, TokenType.IDENT, TokenType.HEX_LIT):
+            while (self._at(TokenType.INTEGER, TokenType.IDENT, TokenType.HEX_LIT) or
+                   (self._at(TokenType.MINUS) and self._peek(1).type == TokenType.INTEGER)):
+                negative = False
+                if self._at(TokenType.MINUS):
+                    self._advance()
+                    negative = True
                 label_tok = self._advance()
                 if label_tok.type == TokenType.INTEGER:
-                    labels.append(int(label_tok.value))
+                    val = int(label_tok.value)
+                    labels.append(-val if negative else val)
                 elif label_tok.type == TokenType.HEX_LIT:
                     labels.append(self._parse_hex_value(label_tok.value))
                 else:
@@ -553,12 +565,20 @@ class Parser:
             self._skip_semicolons()
 
             body = []
-            while not self._at(TokenType.INTEGER, TokenType.IDENT, TokenType.HEX_LIT,
-                               TokenType.ELSE, TokenType.END_CASE, TokenType.EOF):
-                # But stop if we see a number followed by : (next case label)
+            while not self._at(TokenType.ELSE, TokenType.END_CASE, TokenType.EOF):
+                # Stop if next case label detected via lookahead
                 if self._at(TokenType.INTEGER) and self._peek(1).type == TokenType.COLON:
                     break
                 if self._at(TokenType.INTEGER) and self._peek(1).type == TokenType.COMMA:
+                    break
+                if self._at(TokenType.IDENT) and self._peek(1).type == TokenType.COLON:
+                    break
+                if self._at(TokenType.HEX_LIT) and self._peek(1).type == TokenType.COLON:
+                    break
+                # Negative case label: -N: or -N,
+                if (self._at(TokenType.MINUS) and
+                        self._peek(1).type == TokenType.INTEGER and
+                        self._peek(2).type in (TokenType.COLON, TokenType.COMMA)):
                     break
                 stmt = self._parse_statement()
                 if stmt:
@@ -819,7 +839,7 @@ class Parser:
         return left
 
     def _parse_multiplication(self) -> Any:
-        left = self._parse_unary()
+        left = self._parse_power()
         while self._at(TokenType.STAR, TokenType.SLASH, TokenType.MOD):
             op_tok = self._advance()
             if op_tok.type == TokenType.STAR:
@@ -828,8 +848,18 @@ class Parser:
                 op = "/"
             else:
                 op = "MOD"
-            right = self._parse_unary()
+            right = self._parse_power()
             left = BinaryExpr(op=op, left=left, right=right,
+                              line=op_tok.line, col=op_tok.col)
+        return left
+
+    def _parse_power(self) -> Any:
+        """Parse exponentiation (**) — right-associative, higher than * / MOD."""
+        left = self._parse_unary()
+        if self._at(TokenType.POWER):
+            op_tok = self._advance()
+            right = self._parse_power()  # right-associative
+            return BinaryExpr(op="**", left=left, right=right,
                               line=op_tok.line, col=op_tok.col)
         return left
 

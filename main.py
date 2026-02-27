@@ -53,6 +53,10 @@ Examples:
     parser.add_argument(
         "--step", action="store_true", help="Start in STEP mode (single-step)"
     )
+    parser.add_argument(
+        "--project", metavar="FILE",
+        help="Load project JSON file (breakpoints, trend vars, signals)"
+    )
 
     args = parser.parse_args()
 
@@ -104,6 +108,21 @@ Examples:
         except Exception as e:
             print(f"Error loading CSV {tags_path}: {e}")
             sys.exit(1)
+
+    # Load project file (settings, signals, breakpoints)
+    if args.project:
+        proj_path = os.path.abspath(args.project)
+        if not os.path.isfile(proj_path):
+            print(f"Error: Project file not found: {proj_path}")
+            sys.exit(1)
+        try:
+            import json
+            with open(proj_path, 'r', encoding='utf-8') as f:
+                project_data = json.load(f)
+            runtime.load_project(project_data)
+            print(f"  Project loaded: {proj_path}")
+        except Exception as e:
+            print(f"Warning: Failed to load project {proj_path}: {e}")
 
     if loaded == 0:
         print("Error: No blocks loaded.")

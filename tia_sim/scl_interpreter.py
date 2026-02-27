@@ -737,6 +737,8 @@ class Interpreter:
                 return left / right
             elif op == "MOD":
                 return left % right if right != 0 else 0
+            elif op == "**":
+                return left ** right
             elif op == "=":
                 return left == right
             elif op == "<>":

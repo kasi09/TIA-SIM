@@ -173,6 +173,19 @@ canvas { width: 100%; height: 120px; background: var(--bg2); border-radius: 3px;
 .call-frame .cf-block { color: var(--accent); }
 .call-frame .cf-line { color: var(--dim); }
 
+/* Signal generator */
+.signal-row { display:flex; align-items:center; gap:6px; padding:3px 4px; border-bottom:1px solid var(--border); font-size:11px; }
+.signal-addr { color:var(--yellow); min-width:60px; }
+.signal-wave { color:var(--accent); min-width:44px; }
+.signal-params { color:var(--dim); flex:1; font-size:10px; }
+.signal-del { cursor:pointer; color:var(--dim); margin-left:auto; }
+.signal-del:hover { color:var(--red); }
+.sig-form { padding:4px 0; display:flex; flex-wrap:wrap; gap:4px; align-items:center; }
+.sig-form select, .sig-form input[type=text], .sig-form input[type=number] { background:var(--bg2); border:1px solid var(--border); color:var(--text); font-family:inherit; font-size:11px; padding:2px 4px; border-radius:2px; }
+.sig-form select { width:76px; }
+.sig-form input[type=text] { width:64px; }
+.sig-form input[type=number] { width:48px; }
+
 /* Force dialog */
 .modal-overlay { display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.7); z-index: 100; align-items: center; justify-content: center; }
 .modal-overlay.show { display: flex; }
@@ -197,6 +210,9 @@ canvas { width: 100%; height: 120px; background: var(--bg2); border-radius: 3px;
         <button class="btn" onclick="control('step')">&#9654;| STEP</button>
         <button class="btn" id="btn-dbg-resume" style="display:none;border-color:#ff8800;color:#ff8800" onclick="dbgResume()">&#9654; Resume</button>
         <button class="btn" id="btn-dbg-step" style="display:none;border-color:var(--yellow);color:var(--yellow)" onclick="dbgStep()">&#9654;| Step</button>
+        <button class="btn" onclick="saveProject()" title="Save project JSON" style="border-color:var(--dim)">&#128427; Save</button>
+        <button class="btn" onclick="loadProjectDialog()" title="Load project JSON" style="border-color:var(--dim)">&#128194; Load</button>
+        <input type="file" id="proj-file" accept=".json" style="display:none" onchange="loadProjectFile(this)">
     </div>
 </div>
 <div class="debug-bar" id="debug-bar">
@@ -247,6 +263,24 @@ canvas { width: 100%; height: 120px; background: var(--bg2); border-radius: 3px;
 
         <div class="panel-title" style="margin-top:12px">Errors</div>
         <div id="error-list" class="error-list" style="font-size:11px;color:var(--dim)">No errors</div>
+
+        <div class="panel-title collapsible-title" onclick="toggleCollapse(this,'sig-content')" style="margin-top:12px">Signal Generator</div>
+        <div id="sig-content" style="display:none">
+            <div id="sig-list" style="font-size:11px;color:var(--dim)">No signals</div>
+            <div class="sig-form">
+                <select id="sig-wave">
+                    <option value="sine">Sine</option>
+                    <option value="square">Square</option>
+                    <option value="ramp">Ramp</option>
+                    <option value="random">Random</option>
+                </select>
+                <input type="text" id="sig-addr" placeholder="%IW64" title="Address">
+                <input type="number" id="sig-amp" placeholder="Amp" value="1" title="Amplitude" step="any">
+                <input type="number" id="sig-off" placeholder="Off" value="0" title="Offset" step="any">
+                <input type="number" id="sig-freq" placeholder="Hz" value="1" title="Frequency (Hz)" step="0.1" min="0.001">
+                <button class="btn" onclick="addSignal()" style="font-size:10px;padding:2px 8px">+ Add</button>
+            </div>
+        </div>
     </div>
 
     <div class="panel trend-panel" style="grid-column:1/-1">
@@ -705,6 +739,88 @@ function dbgStep() {
     fetch('/api/debug/step', {method:'POST'});
 }
 
+// ── Signal Generator ──
+let signalList = [];
+
+function loadSignals() {
+    fetch('/api/signals').then(r=>r.json()).then(data => { signalList = data; renderSignals(); });
+}
+
+function renderSignals() {
+    const el = document.getElementById('sig-list');
+    if (!signalList || signalList.length === 0) {
+        el.innerHTML = '<div style="color:var(--dim)">No signals</div>';
+        return;
+    }
+    let html = '';
+    signalList.forEach((s, i) => {
+        html += `<div class="signal-row">` +
+            `<span class="signal-addr">${s.address}</span>` +
+            `<span class="signal-wave">${s.waveform}</span>` +
+            `<span class="signal-params">${s.amplitude}@${s.frequency}Hz off:${s.offset}</span>` +
+            `<span class="signal-del" onclick="removeSignal(${i})" title="Remove">&#10005;</span>` +
+            `</div>`;
+    });
+    el.innerHTML = html;
+}
+
+function addSignal() {
+    const addr = document.getElementById('sig-addr').value.trim() || '%IW64';
+    const sig = {
+        address: addr,
+        waveform: document.getElementById('sig-wave').value,
+        amplitude: parseFloat(document.getElementById('sig-amp').value) || 1.0,
+        offset: parseFloat(document.getElementById('sig-off').value) || 0.0,
+        frequency: parseFloat(document.getElementById('sig-freq').value) || 1.0,
+        enabled: true
+    };
+    fetch('/api/signals', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(sig)})
+        .then(r=>r.json()).then(data => { signalList = data; renderSignals(); });
+}
+
+function removeSignal(idx) {
+    fetch('/api/signals/' + idx, {method:'DELETE'})
+        .then(r=>r.json()).then(data => { signalList = data; renderSignals(); });
+}
+
+// ── Project Save / Load ──
+function saveProject() {
+    fetch('/api/project').then(r=>r.json()).then(data => {
+        const blob = new Blob([JSON.stringify(data, null, 2)], {type:'application/json'});
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'tia-sim-project.json';
+        a.click();
+    });
+}
+
+function loadProjectDialog() {
+    document.getElementById('proj-file').click();
+}
+
+function loadProjectFile(input) {
+    const file = input.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = e => {
+        try {
+            const data = JSON.parse(e.target.result);
+            fetch('/api/project', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)})
+                .then(r=>r.json()).then(() => {
+                    loadSignals();
+                    // Reload trend vars from project
+                    if (data.trend_vars) {
+                        trendVars = new Set(data.trend_vars);
+                        updateTrendList();
+                        renderVars();
+                    }
+                });
+        } catch(ex) { alert('Invalid project JSON: ' + ex); }
+    };
+    reader.readAsText(file);
+    input.value = '';
+}
+
 function escHtml(s) { return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
 
 function highlightSCL(line) {
@@ -799,8 +915,9 @@ fetch('/api/blocks').then(r=>r.json()).then(blocks => {
     el.innerHTML = html;
 });
 
-// Load I/O config on start
+// Load I/O config and signals on start
 loadIOConfig();
+loadSignals();
 
 // Handle Enter in force dialog
 document.getElementById('force-value').addEventListener('keydown', e => { if (e.key === 'Enter') forceVar(); if (e.key === 'Escape') closeModal(); });
@@ -975,6 +1092,36 @@ def create_app(runtime) -> tuple:
     @app.route('/api/debug/step', methods=['POST'])
     def api_debug_step():
         runtime.debug_step()
+        return jsonify({"ok": True})
+
+    @app.route('/api/signals', methods=['GET'])
+    def api_signals_get():
+        return jsonify(runtime.get_signals())
+
+    @app.route('/api/signals', methods=['POST'])
+    def api_signals_add():
+        data = request.get_json()
+        from .plc_runtime import SignalConfig
+        cfg = SignalConfig()
+        for k in ("address", "waveform", "amplitude", "offset", "frequency", "enabled"):
+            if k in data:
+                setattr(cfg, k, data[k])
+        runtime.add_signal(cfg)
+        return jsonify(runtime.get_signals())
+
+    @app.route('/api/signals/<int:idx>', methods=['DELETE'])
+    def api_signals_remove(idx):
+        runtime.remove_signal(idx)
+        return jsonify(runtime.get_signals())
+
+    @app.route('/api/project', methods=['GET'])
+    def api_project_get():
+        return jsonify(runtime.save_project())
+
+    @app.route('/api/project', methods=['POST'])
+    def api_project_post():
+        data = request.get_json()
+        runtime.load_project(data)
         return jsonify({"ok": True})
 
     @app.route('/api/import/describe', methods=['POST'])

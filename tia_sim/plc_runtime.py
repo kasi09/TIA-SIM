@@ -9,6 +9,8 @@ Provides the core PLC simulation loop:
   5. Record trends
 """
 
+import math
+import random
 import threading
 import time
 from collections import deque
@@ -33,6 +35,17 @@ class SclError:
     col: int = 0
     message: str = ""
     cycle: int = 0
+
+
+@dataclass
+class SignalConfig:
+    """Signal generator configuration for hardware-free I/O simulation."""
+    address: str = ""        # e.g. %I0.0, %IW64
+    waveform: str = "sine"   # sine | square | ramp | random
+    amplitude: float = 1.0
+    offset: float = 0.0
+    frequency: float = 1.0   # Hz
+    enabled: bool = True
 
 
 @dataclass
@@ -119,6 +132,10 @@ class PlcRuntime:
 
         # Block-to-source-file mapping (for debugger breakpoint gutter)
         self._block_source_file: dict[str, str] = {}
+
+        # Signal generators (Feature B)
+        self.signals: list[SignalConfig] = []
+        self._signal_start: float = time.time()
 
     # ── Loading SCL ──────────────────────────────────────────────────────────
 
@@ -376,7 +393,8 @@ class PlcRuntime:
 
         with self._lock:
             try:
-                # Apply forces before execution
+                # Apply signal generators, then forces
+                self._apply_signals()
                 self._apply_forces()
 
                 # Find and execute OB1 (main program)
@@ -479,6 +497,79 @@ class PlcRuntime:
             for addr in addr_list:
                 state[addr] = self.memory.read_address(addr)
         return state
+
+    # ── Signal Generator (Feature B) ─────────────────────────────────────────
+
+    def add_signal(self, config: SignalConfig):
+        """Add a signal generator."""
+        self.signals.append(config)
+
+    def remove_signal(self, index: int):
+        """Remove a signal generator by index."""
+        if 0 <= index < len(self.signals):
+            self.signals.pop(index)
+
+    def get_signals(self) -> list[dict]:
+        """Return all signal generator configs as dicts."""
+        return [
+            {"address": s.address, "waveform": s.waveform,
+             "amplitude": s.amplitude, "offset": s.offset,
+             "frequency": s.frequency, "enabled": s.enabled}
+            for s in self.signals
+        ]
+
+    def _apply_signals(self):
+        """Generate waveform values and write to memory addresses."""
+        t = time.time() - self._signal_start
+        for sig in self.signals:
+            if not sig.enabled or not sig.address:
+                continue
+            phase = 2 * math.pi * sig.frequency * t
+            if sig.waveform == "sine":
+                val = sig.offset + sig.amplitude * math.sin(phase)
+            elif sig.waveform == "square":
+                val = sig.offset + sig.amplitude * (1.0 if math.sin(phase) >= 0 else -1.0)
+            elif sig.waveform == "ramp":
+                val = sig.offset + sig.amplitude * ((t * sig.frequency % 1.0) * 2 - 1)
+            elif sig.waveform == "random":
+                val = sig.offset + sig.amplitude * (random.random() * 2 - 1)
+            else:
+                continue
+            # Bit addresses (%I0.0) have a '.' after the area/byte designator
+            is_bit = len(sig.address) > 2 and "." in sig.address[2:]
+            if is_bit:
+                self.memory.write_address(sig.address, bool(val > 0))
+            else:
+                self.memory.write_address(sig.address, val)
+
+    # ── Project Save / Load (Feature C) ──────────────────────────────────────
+
+    def save_project(self) -> dict:
+        """Serialize runtime configuration to a JSON-compatible dict."""
+        return {
+            "version": 1,
+            "cycle_time_ms": self.cycle_time_ms,
+            "trend_vars": sorted(self.trend_vars),
+            "breakpoints": self.get_debug_state()["breakpoints"],
+            "signals": self.get_signals(),
+        }
+
+    def load_project(self, data: dict):
+        """Restore runtime configuration from a previously saved dict."""
+        if "cycle_time_ms" in data:
+            self.cycle_time_ms = float(data["cycle_time_ms"])
+        if "trend_vars" in data:
+            self.trend_vars = set(data["trend_vars"])
+        self.signals.clear()
+        for s in data.get("signals", []):
+            cfg = SignalConfig()
+            for k in ("address", "waveform", "amplitude", "offset", "frequency", "enabled"):
+                if k in s:
+                    setattr(cfg, k, s[k])
+            self.signals.append(cfg)
+        for block_name, lines in data.get("breakpoints", {}).items():
+            for line in lines:
+                self.set_breakpoint(block_name, int(line))
 
     # ── Source Info (Feature 4) ──────────────────────────────────────────────
 

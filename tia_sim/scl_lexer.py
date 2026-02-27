@@ -30,6 +30,7 @@ class TokenType(Enum):
     VAR_TEMP = auto()
     VAR_GLOBAL = auto()
     VAR = auto()
+    VAR_RETAIN = auto()
     END_VAR = auto()
     STRUCT = auto()
     END_STRUCT = auto()
@@ -90,6 +91,7 @@ class TokenType(Enum):
     PLUS = auto()         # +
     MINUS = auto()        # -
     STAR = auto()         # *
+    POWER = auto()        # **
     SLASH = auto()        # /
     EQ = auto()           # =
     NEQ = auto()          # <>
@@ -136,6 +138,7 @@ _COMPOUND_KEYWORDS = {
     "VAR_IN_OUT": TokenType.VAR_IN_OUT,
     "VAR_TEMP": TokenType.VAR_TEMP,
     "VAR_GLOBAL": TokenType.VAR_GLOBAL,
+    "VAR_RETAIN": TokenType.VAR_RETAIN,
     "END_VAR": TokenType.END_VAR,
     "END_STRUCT": TokenType.END_STRUCT,
     "END_IF": TokenType.END_IF,
@@ -493,7 +496,11 @@ class Lexer:
         elif ch == '-':
             self._add_token(TokenType.MINUS, "-", start_line, start_col)
         elif ch == '*':
-            self._add_token(TokenType.STAR, "*", start_line, start_col)
+            if self._pos < len(self._source) and self._source[self._pos] == '*':
+                self._advance()
+                self._add_token(TokenType.POWER, "**", start_line, start_col)
+            else:
+                self._add_token(TokenType.STAR, "*", start_line, start_col)
         elif ch == '/':
             self._add_token(TokenType.SLASH, "/", start_line, start_col)
         # Skip unknown characters
